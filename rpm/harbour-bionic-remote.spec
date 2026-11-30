@@ -6,7 +6,7 @@ Name:       harbour-bionic-remote
 %{?qtc_builddir:%define _builddir %qtc_builddir}
 Summary:    Bionic Remote
 Version:    0.1.0
-Release:    13
+Release:    17
 Group:      Qt/Qt
 License:    MIT
 URL:        https://github.com/ozzi-
@@ -42,6 +42,12 @@ else
 fi
 qmake BionicRemote.pro
 make
+# Flush freshly-linked binaries to disk before the packaging step copies
+# them (cheap defensive insurance against reading a cached copy). NOTE: do
+# not write a "%-word" (e.g. a section tag) inside spec comments — the sfdk
+# spec parser splits sections on it and breaks the build.
+sync
+sleep 2
 
 %install
 rm -rf %{buildroot}

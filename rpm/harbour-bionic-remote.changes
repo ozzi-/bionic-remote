@@ -1,3 +1,24 @@
+* Mon Nov 30 2026 ozzi- <oz@oz-web.com> 0.1.0-17
+- Fix font-size setting not applying: the slider called
+  `client.setFontScale(v)`, but setFontScale is only the Q_PROPERTY WRITE
+  handler (not Q_INVOKABLE), so in Qt5 QML it is "not a function" and the
+  value was never persisted (the slider moved visually but fontScale stayed
+  at its default). Now uses the supported property-assignment path
+  (`client.fontScale = v`). Verified on the SFOS 5.1 emulator: dragging the
+  slider updates the % label + live preview, persists fontScale to the
+  settings file, and the value survives an app restart.
+
+* Sat Nov 28 2026 ozzi- <oz@oz-web.com> 0.1.0-16
+- Font size setting: Settings → Font size slider (80–160%, live preview)
+  scales all chat-view text (bubbles, thinking/tool cards, approval cards,
+  system lines). Persisted in QSettings (key fontScale, clamped 0.5–2.0,
+  default 1.0); updates live via a Client Q_PROPERTY binding.
+- Fix Settings page "Page loading failed": the font slider used the
+  QtQuick.Controls Slider API (from/to/onMoved), but the page only imports
+  Sailfish.Silica whose Slider has value/minimumValue/maximumValue and no
+  moved/pressed/released signals — a hard load-time error that aborted the
+  whole page. Now uses the Silica API (onValueChanged).
+
 * Thu Nov 26 2026 ozzi- <oz@oz-web.com> 0.1.0-13
 - Fix scrolling: replace the whole-card tap-to-toggle MouseArea (which grabbed
   every touch, so any scroll starting on a card expanded/collapsed it instead

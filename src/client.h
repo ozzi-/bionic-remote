@@ -16,6 +16,12 @@ public:
     Q_INVOKABLE QString token() const;
     Q_INVOKABLE void setToken(const QString &token);
 
+    // User font scale for the chat view (Settings → Font size). Persisted in
+    // QSettings; live Q_PROPERTY so QML bindings re-evaluate on change.
+    Q_PROPERTY(double fontScale READ fontScale WRITE setFontScale NOTIFY fontScaleChanged)
+    double fontScale() const;
+    void setFontScale(double scale);
+
     Q_INVOKABLE void fetchProjects();
     Q_INVOKABLE void fetchSessions(const QString &projectId);
     Q_INVOKABLE void fetchTranscript(const QString &projectId, const QString &sessionId, int limit);
@@ -23,6 +29,8 @@ public:
     Q_INVOKABLE void approveChoice(const QString &projectId, const QString &sessionId, const QString &choice);
 
 Q_SIGNALS:
+    void fontScaleChanged();
+
     void projectsResult(bool ok, const QString &json, const QString &error);
     void sessionsResult(bool ok, const QString &json, const QString &error);
     void transcriptResult(bool ok, const QString &json, const QString &error);
@@ -35,6 +43,7 @@ private:
     QNetworkAccessManager *m_manager;
     QString m_serverUrl;
     QString m_token;
+    double m_fontScale;
 
     void doFetch(Endpoint endpoint, const QString &path);
     void doPost(Endpoint endpoint, const QString &path, const QByteArray &body);

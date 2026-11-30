@@ -71,6 +71,16 @@ Page {
     // math on it collapses — use this fixed constant instead.
     readonly property int buttonRowH: 136
 
+    // ---------------- user font scale ----------------
+    // Settings → Font size (persisted by Client in QSettings, default 1.0,
+    // clamped 0.5–2.0). All chat text sizes derive from the Theme sizes ×
+    // this scale, so the small/medium/large hierarchy is preserved and the
+    // binding updates live while the user drags the slider.
+    readonly property real fontScale: client.fontScale
+    readonly property int fontLarge: Math.round(Theme.fontSizeLarge * fontScale)
+    readonly property int fontMedium: Math.round(Theme.fontSizeMedium * fontScale)
+    readonly property int fontSmall: Math.round(Theme.fontSizeSmall * fontScale)
+
     // ---------------- helpers ----------------
 
     function formatDuration(ms) {
@@ -390,7 +400,7 @@ Page {
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.userTextColor
-                    font.pixelSize: Theme.fontSizeLarge
+                    font.pixelSize: page.fontLarge
                     wrapMode: Text.Wrap
                 }
             }
@@ -418,7 +428,7 @@ Page {
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.fgColor
-                    font.pixelSize: Theme.fontSizeLarge
+                    font.pixelSize: page.fontLarge
                     wrapMode: Text.Wrap
                 }
             }
@@ -473,7 +483,7 @@ Page {
                              : (model.count === 1 ? qsTr("1 TOOL CALL")
                                                   : model.count + " " + qsTr("TOOL CALLS")))
                         color: page.mutedColor
-                        font.pixelSize: Theme.fontSizeSmall
+                        font.pixelSize: page.fontSmall
                         font.letterSpacing: 0.03
                         elide: Text.ElideRight
                     }
@@ -485,7 +495,7 @@ Page {
                         text: model.subline !== "" ? qsTr("Worked for ") + model.subline : ""
                         visible: model.subline !== ""
                         color: page.mutedColor
-                        font.pixelSize: Theme.fontSizeSmall
+                        font.pixelSize: page.fontSmall
                         elide: Text.ElideRight
                     }
 
@@ -526,7 +536,7 @@ Page {
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: model.view === "compacted" ? page.fgColor : page.mutedColor
-                    font.pixelSize: Theme.fontSizeMedium
+                    font.pixelSize: page.fontMedium
                     wrapMode: Text.Wrap
                 }
 
@@ -613,7 +623,7 @@ Page {
                         text: qsTr("Approval pending: ") + model.title
                         wrapMode: Text.Wrap
                         color: page.fgColor
-                        font.pixelSize: Theme.fontSizeLarge
+                        font.pixelSize: page.fontLarge
                     }
 
                     Label {
@@ -624,7 +634,7 @@ Page {
                         text: model.desc
                         wrapMode: Text.Wrap
                         color: page.mutedColor
-                        font.pixelSize: Theme.fontSizeMedium
+                        font.pixelSize: page.fontMedium
                     }
 
                     Item {
@@ -656,7 +666,7 @@ Page {
                         visible: page.approvalStatus !== ""
                         text: page.approvalStatus
                         color: page.brandColor
-                        font.pixelSize: Theme.fontSizeMedium
+                        font.pixelSize: page.fontMedium
                     }
                 }
             }
@@ -676,7 +686,7 @@ Page {
                     width: parent.width
                     text: model.text
                     color: model.highlight ? page.brandColor : page.mutedColor
-                    font.pixelSize: Theme.fontSizeSmall
+                    font.pixelSize: page.fontSmall
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                 }

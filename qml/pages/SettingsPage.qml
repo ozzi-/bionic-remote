@@ -119,6 +119,53 @@ Page {
             }
 
             Label {
+                text: qsTr("Font size")
+                color: Theme.secondaryColor
+            }
+
+            // Chat text scale, persisted immediately (no Save button needed).
+            // Range 0.8–1.6 in 0.1 steps; Client clamps to 0.5–2.0 anyway.
+            //
+            // NOTE: this is SILICA's Slider (import Sailfish.Silica), NOT
+            // QtQuick.Controls' Slider. Silica's API is value/
+            // minimumValue/maximumValue/stepSize and it has NO
+            // pressed/moved/released signals — using Controls-style
+            // "from"/"to"/"onMoved" is a hard load-time error
+            // ("Cannot assign to non-existent property onMoved") that kills
+            // the whole page ("Page loading failed"). Use onValueChanged.
+            Row {
+                width: parent.width
+                spacing: Theme.paddingMedium
+                Slider {
+                    id: fontSlider
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 100
+                    minimumValue: 0.8
+                    maximumValue: 1.6
+                    stepSize: 0.1
+                    value: client.fontScale
+                    // Property ASSIGNMENT, NOT a method call: setFontScale() is
+                    // only the Q_PROPERTY WRITE handler, not Q_INVOKABLE, so in
+                    // Qt5 QML `client.setFontScale(v)` is "not a function". The
+                    // property-set path (`client.fontScale = v`) is what works.
+                    onValueChanged: client.fontScale = value
+                }
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Math.round(client.fontScale * 100) + "%"
+                    color: Theme.secondaryColor
+                }
+            }
+
+            // Live preview at the exact size the chat view will use.
+            Label {
+                text: qsTr("Aa — sample chat text at the selected size")
+                width: parent.width
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeLarge * client.fontScale
+            }
+
+            Label {
                 text: qsTr("The bridge runs on the machine where Bionic runs (default port 8443), e.g. its LAN or Tailscale IP: http://<bridge-host>:8443")
                 color: Theme.secondaryColor
                 wrapMode: Text.Wrap

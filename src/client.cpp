@@ -19,6 +19,10 @@ Client::Client(QObject *parent)
     // user enters one in Settings — and keeps no personal IP in the binary.
     m_serverUrl = settings.value(QStringLiteral("serverUrl")).toString();
     m_token = settings.value(QStringLiteral("token")).toString();
+    // Font scale for the chat view; default 1.0, clamp to a sane range so a
+    // hand-edited settings file can't produce unreadable text.
+    double fs = settings.value(QStringLiteral("fontScale"), 1.0).toDouble();
+    m_fontScale = (fs < 0.5) ? 0.5 : ((fs > 2.0) ? 2.0 : fs);
     qInfo().noquote() << QStringLiteral("[BRC] settings file: %1")
                        .arg(settings.fileName().toLocal8Bit().constData());
     qInfo().noquote() << QStringLiteral("[BRC] org=%1 app=%2 serverUrl=%3 tokenLen=%4 allKeys=%5")
@@ -57,6 +61,21 @@ void Client::setToken(const QString &token)
         return;
     m_token = normalized;
     QSettings().setValue(QStringLiteral("token"), m_token);
+}
+
+double Client::fontScale() const
+{
+    return m_fontScale;
+}
+
+void Client::setFontScale(double scale)
+{
+    const double clamped = (scale < 0.5) ? 0.5 : ((scale > 2.0) ? 2.0 : scale);
+    if (qAbs(clamped - m_fontScale) < 0.0001)
+        return;
+    m_fontScale = clamped;
+    QSettings().setValue(QStringLiteral("fontScale"), m_fontScale);
+    Q_EMIT fontScaleChanged();
 }
 
 void Client::fetchProjects()
