@@ -1,3 +1,10 @@
+* Mon Dec 1 2026 ozzi- <oz@oz-web.com> 0.1.0-19
+- Copy action is now an icon-only button (no "Copy" label) that sits on its
+  own row above the message text, within the bubble/card borders. The old
+  text label clipped at high font scale and overlapped the content; the icon
+  button is compact (56x56), anchored to the bubble corner, and the text now
+  spans full width below it.
+
 * Mon Nov 30 2026 ozzi- <oz@oz-web.com> 0.1.0-18
 - Session view opens scrolled to the latest message: a 250 ms single-shot
   timer pins the list to the end only after the items have computed their

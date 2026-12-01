@@ -476,49 +476,45 @@ Page {
                 visible: model.view === "user"
                 width: parent.width - 2 * parent.mside
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
-                // The copy button (a Silica Button, ~64 tall) sits at the
-                // top-right, so reserve its height in the bubble.
-                implicitHeight: Math.max(uText.implicitHeight, 64) + 24
+                // Copy icon sits on its own top row; the message text is below,
+                // full width. Bubble width follows the text (implicitWidth) so
+                // short messages stay narrow and long ones fill the row.
+                implicitHeight: uCopyBtn.height + 8 + uText.implicitHeight + 16
                 height: implicitHeight
 
                 Rectangle {
+                    id: uBg
                     anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(Math.max(uText.width, 150) + 28, parent.width)
+                    width: Math.min(Math.max(uText.implicitWidth + 28, uCopyBtn.width + 28), parent.width)
                     radius: 18
                     color: page.userBubbleColor
+                }
+                // Copy: icon-only button (no text — the old "Copy" label clipped at
+                // high font scale). A plain Silica Button (not IconButton) so it
+                // fires under the tap stack. Anchored to the bubble → within borders.
+                Button {
+                    id: uCopyBtn
+                    anchors { right: uBg.right; top: uBg.top; topMargin: 8; rightMargin: 8 }
+                    width: 56
+                    height: 56
+                    text: ""
+                    icon.source: "image://theme/icon-m-clipboard"
+                    color: page.userTextColor
+                    onClicked: page.copyItemText(model.text, model.html)
                 }
                 Text {
                     id: uText
                     anchors {
-                        right: parent.right; rightMargin: 44
-                        left: parent.left; leftMargin: 14
-                        top: parent.top; topMargin: 12
+                        left: uBg.left; leftMargin: 14
+                        right: uBg.right; rightMargin: 14
+                        top: uCopyBtn.bottom + 4
                     }
-                    // Width constrained so it clears the top-right copy button on
-                    // the first line(s) — see uCopyBtn.
-                    width: Math.min(uText.implicitWidth, parent.width - 44 - 14)
-                    // Markdown rendered by the bridge as Qt-RichText-compatible HTML.
+                    width: uBg.width - 28
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.userTextColor
                     font.pixelSize: page.fontLarge
                     wrapMode: Text.Wrap
-                }
-                // Copy button: a TEXT Silica Button (mirrors the working Expand).
-                // On this Qt 5.6 / vboxtouch-injection stack a plain MouseArea and
-                // the icon-only IconButton (both raw Private.SilicaMouseArea) do
-                // NOT deliver an injected press→click; only the text Button (which
-                // wires DragFilter.begin/end + preventStealing) fires. Icon kept
-                // for clarity; the TEXT is what makes it fire.
-                Button {
-                    id: uCopyBtn
-                    anchors { right: parent.right; top: parent.top; topMargin: 10; rightMargin: 10 }
-                    width: 150
-                    height: 64
-                    text: qsTr("Copy")
-                    icon.source: "image://theme/icon-m-clipboard"
-                    color: page.brandColor
-                    onClicked: page.copyItemText(model.text, model.html)
                 }
             }
 
@@ -528,42 +524,41 @@ Page {
                 visible: model.view === "assistant"
                 width: parent.width - 2 * parent.mside
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
-                // The copy button sits at the top-right; reserve its height.
-                implicitHeight: Math.max(aText.implicitHeight, 64) + 24
+                // Copy icon on its own top row; message text below, full width.
+                implicitHeight: aCopyBtn.height + 8 + aText.implicitHeight + 16
                 height: implicitHeight
 
                 Rectangle {
+                    id: aBg
                     anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(Math.max(aText.width, 150) + 28, parent.width)
+                    width: Math.min(Math.max(aText.implicitWidth + 28, aCopyBtn.width + 28), parent.width)
                     radius: 18
                     color: page.assistBubbleColor
+                }
+                // Copy: icon-only, within the bubble's top-left corner.
+                Button {
+                    id: aCopyBtn
+                    anchors { left: aBg.left; top: aBg.top; topMargin: 8; leftMargin: 8 }
+                    width: 56
+                    height: 56
+                    text: ""
+                    icon.source: "image://theme/icon-m-clipboard"
+                    color: page.fgColor
+                    onClicked: page.copyItemText(model.text, model.html)
                 }
                 Text {
                     id: aText
                     anchors {
-                        left: parent.left; leftMargin: 14
-                        right: parent.right; rightMargin: 44
-                        top: parent.top; topMargin: 12
+                        left: aBg.left; leftMargin: 14
+                        right: aBg.right; rightMargin: 14
+                        top: aCopyBtn.bottom + 4
                     }
-                    width: Math.min(aText.implicitWidth, parent.width - 14 - 44)
-                    // Markdown rendered by the bridge as Qt-RichText-compatible HTML.
+                    width: aBg.width - 28
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.fgColor
                     font.pixelSize: page.fontLarge
                     wrapMode: Text.Wrap
-                }
-                // Copy button — TEXT Silica Button (see uCopyBtn for why a raw
-                // MouseArea / icon-only IconButton does not fire under taps).
-                Button {
-                    id: aCopyBtn
-                    anchors { right: parent.right; top: parent.top; topMargin: 10; rightMargin: 10 }
-                    width: 150
-                    height: 64
-                    text: qsTr("Copy")
-                    icon.source: "image://theme/icon-m-clipboard"
-                    color: page.brandColor
-                    onClicked: page.copyItemText(model.text, model.html)
                 }
             }
 
@@ -605,8 +600,8 @@ Page {
                     Label {
                         id: headerLabel
                         anchors.left: parent.left
-                        // Leave room for the Copy + Expand buttons on the right.
-                        width: parent.width - 372
+                        // Leave room for the Copy icon + Expand button on the right.
+                        width: parent.width - 282
                         // Qt 5.6: qsTr() returns a QVariant — bare qsTr and string
                         // concatenation are safe, but calling methods on it (or
                         // wrapping in String()) throws and the label renders empty.
@@ -625,7 +620,7 @@ Page {
                     Label {
                         id: sublineLabel
                         anchors { left: parent.left; top: headerLabel.bottom; topMargin: 2 }
-                        width: parent.width - 372
+                        width: parent.width - 282
                         text: model.subline !== "" ? qsTr("Worked for ") + model.subline : ""
                         visible: model.subline !== ""
                         color: page.mutedColor
@@ -642,18 +637,19 @@ Page {
                     Item {
                         id: cardActions
                         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                        width: uCopy.width + 12 + expandBtn.width
+                        width: uCopy.width + 10 + expandBtn.width
                         height: expandBtn.height
 
                         // Copy the card's text (thinking / tool output / compaction
-                        // summary) to the clipboard. TEXT Silica Button (NOT a raw
-                        // MouseArea / icon-only IconButton) — see uCopyBtn for why.
+                        // summary) to the clipboard. Icon-only (no "Copy" label,
+                        // which clipped at high font scale). Plain Silica Button
+                        // (not IconButton) so it fires under the tap stack.
                         Button {
                             id: uCopy
                             anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-                            width: 150
-                            height: 64
-                            text: qsTr("Copy")
+                            width: 56
+                            height: 56
+                            text: ""
                             icon.source: "image://theme/icon-m-clipboard"
                             color: page.brandColor
                             onClicked: page.copyItemText(model.text, model.html)
