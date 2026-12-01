@@ -111,6 +111,15 @@ void Client::approveChoice(const QString &projectId, const QString &sessionId, c
              + QStringLiteral("/approve"), body);
 }
 
+void Client::sendPrompt(const QString &projectId, const QString &sessionId, const QString &text)
+{
+    const QJsonObject payload{{ QStringLiteral("text"), text }};
+    const QByteArray body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    doPost(Prompt, QStringLiteral("/v1/projects/") + projectId
+             + QStringLiteral("/sessions/") + sessionId
+             + QStringLiteral("/prompt"), body);
+}
+
 QString Client::copyToClipboard(const QString &text)
 {
     // QGuiApplication::clipboard() is a static returning QClipboard* (there is
@@ -231,6 +240,9 @@ void Client::emitResult(Endpoint endpoint, bool ok, const QString &json, const Q
         break;
     case Approve:
         emit approveResult(ok, json, error);
+        break;
+    case Prompt:
+        emit promptResult(ok, json, error);
         break;
     }
 }

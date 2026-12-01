@@ -28,6 +28,11 @@ public:
     Q_INVOKABLE void testConnection();
     Q_INVOKABLE void approveChoice(const QString &projectId, const QString &sessionId, const QString &choice);
 
+    // Send a prompt to the agent (M3b). POSTs to the bridge's /prompt route,
+    // which drives Bionic's own composer over CDP (insert + Send). The prompt
+    // lands in whichever session is currently active in the desktop app.
+    Q_INVOKABLE void sendPrompt(const QString &projectId, const QString &sessionId, const QString &text);
+
     // Copy text to the system clipboard. Returns a status string:
     // "OK len=N" on success, or NO_APP / NO_CLIPBOARD / MISMATCH on failure.
     // Qt.clipboard is UNAVAILABLE in the SFOS 5.1 QML stack (evaluates to
@@ -42,9 +47,10 @@ Q_SIGNALS:
     void transcriptResult(bool ok, const QString &json, const QString &error);
     void healthResult(bool ok, const QString &json, const QString &error);
     void approveResult(bool ok, const QString &json, const QString &error);
+    void promptResult(bool ok, const QString &json, const QString &error);
 
 private:
-    enum Endpoint { Projects, Sessions, Transcript, Health, Approve };
+    enum Endpoint { Projects, Sessions, Transcript, Health, Approve, Prompt };
 
     QNetworkAccessManager *m_manager;
     QString m_serverUrl;

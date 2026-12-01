@@ -1,3 +1,16 @@
+* Mon Dec 1 2026 ozzi- <oz@oz-web.com> 0.1.0-20
+- Send a message to the agent from the phone (M3b): a persistent composer at
+  the bottom of the session view (multi-line input + Send button) posts the
+  prompt to the bridge /prompt route, which drives Bionic's OWN composer over
+  CDP (focus -> CDP Input.insertText -> click the Send button). The prompt
+  lands in whichever session is currently ACTIVE in the Bionic desktop app
+  (the URL session is a sanity check). New: bridge
+  POST /v1/projects/:pid/sessions/:sid/prompt, bridge/cdp.mjs cdpSendPrompt
+  (dryRun inserts, reads back and clears for net-zero testing), Client
+  sendPrompt() + promptResult signal, and the SessionPage composer UI.
+  Verified on the SFOS 5.1 emulator (composer renders, input types, Send
+  icon shows) + the full CDP path via a net-zero dry-run against a live Bionic.
+
 * Mon Dec 1 2026 ozzi- <oz@oz-web.com> 0.1.0-19
 - Copy action is now an icon-only button (no "Copy" label) that sits on its
   own row above the message text, within the bubble/card borders. The old

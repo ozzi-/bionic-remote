@@ -85,6 +85,11 @@ Page {
     // "Copied to clipboard" toast (bottom-center). Driven by copyToastText.
     property string copyToastText: ""
 
+    // ---------------- prompt-sending (M3b) state ----------------
+    property bool sending: false
+    property string sendStatus: ""
+    property string lastPrompt: ""
+
     // atBottomNow: read the live scroll position (all valid ListView props).
     // Used to decide whether to keep following the newest message after a
     // poll refresh, so a user reading older messages isn't yanked back down.
@@ -291,6 +296,20 @@ Page {
         client.approveChoice(page.projectId, page.sessionId, choice)
     }
 
+    // Send a prompt to the agent (M3b). Clears the composer, POSTs to the
+    // bridge /prompt route (which drives Bionic's own composer over CDP), and
+    // refreshes the transcript on success so the new turn shows up.
+    function doSend() {
+        var t = compText.text.trimmed()
+        if (t === "" || page.sending)
+            return
+        page.lastPrompt = t
+        page.sending = true
+        page.sendStatus = qsTr("Sending…")
+        compText.text = ""
+        client.sendPrompt(page.projectId, page.sessionId, t)
+    }
+
     Component.onCompleted: refresh()
 
     // Soft polling: only while the session is active AND this page is shown.
@@ -370,6 +389,19 @@ Page {
                 page.approvalStatus = error !== "" ? error : qsTr("Failed")
             }
         }
+
+        onPromptResult: {
+            page.sending = false
+            if (ok) {
+                page.sendStatus = qsTr("Sent to Bionic.")
+                page.refresh()
+            } else {
+                page.sendStatus = error !== "" ? error : qsTr("Failed to send")
+                // Put the text back so the user can retry.
+                if (compText.text === "")
+                    compText.text = page.lastPrompt
+            }
+        }
     }
 
     // ---------------- UI ----------------
@@ -383,7 +415,7 @@ Page {
         // item). Without an explicit z the toast is drawn behind the last
         // bubble and is invisible even when its opacity is raised.
         z: 10
-        anchors { bottom: parent.bottom; bottomMargin: 40; horizontalCenter: parent.horizontalCenter }
+        anchors { bottom: composer.top; bottomMargin: 12; horizontalCenter: parent.horizontalCenter }
         height: 56
         width: copyToastLabel.implicitWidth + 48
         opacity: 0
@@ -420,7 +452,7 @@ Page {
 
     SilicaListView {
         id: list
-        anchors.fill: parent
+        anchors { top: parent.top; left: parent.left; right: parent.right; bottom: composer.top }
         clip: true
         model: entryModel
 
@@ -844,4 +876,60 @@ Page {
         }
     }
 
+    // ---------------- composer (M3b: send prompts) ----------------
+    // Persistent bottom bar: multi-line input + a Send button. Sends to the
+    // agent via the bridge /prompt route (which drives Bionic's own composer
+    // over CDP — insert the text, then click Send). The prompt lands in
+    // whichever session is currently active in the Bionic desktop app.
+    // Height adapts to the input (capped) so short prompts stay compact and
+    // longer ones grow. implicitHeight is content-based (independent of the
+    // forced height), so there is no circular binding.
+    Item {
+        id: composer
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: Math.max(72, Math.min(compText.implicitHeight + 16, 160))
+
+        Rectangle {
+            anchors.fill: parent
+            color: page.cardBgColor
+        }
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; top: parent.top }
+            height: 1
+            color: page.cardBorderColor
+        }
+
+        TextArea {
+            id: compText
+            anchors { left: parent.left; top: parent.top; leftMargin: 12; topMargin: 10; rightMargin: 76 }
+            width: parent.width - 12 - 76
+            height: composer.height - 16
+            text: ""
+            placeholderText: qsTr("Message the agent…")
+            color: page.fgColor
+            font.pixelSize: page.fontMedium
+            wrapMode: TextEdit.Wrap
+        }
+
+        Button {
+            id: sendBtn
+            anchors { right: parent.right; bottom: parent.bottom; rightMargin: 8; bottomMargin: 8 }
+            width: 56
+            height: 56
+            text: ""
+            icon.source: "image://theme/icon-m-message"
+            color: page.brandColor
+            enabled: compText.text.trimmed().length > 0 && !page.sending
+            onClicked: page.doSend()
+        }
+
+        Label {
+            id: sendStatusLabel
+            anchors { left: parent.left; leftMargin: 12; bottom: parent.bottom; bottomMargin: 6 }
+            visible: page.sendStatus !== ""
+            text: page.sendStatus
+            color: page.brandColor
+            font.pixelSize: page.fontSmall
+        }
+    }
 }

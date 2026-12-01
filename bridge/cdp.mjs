@@ -153,8 +153,160 @@ async function cdpApprove(label) {
   }
 }
 
+// ── Prompt sending (M3b) ──────────────────────────────────────────────
+// Drives Bionic's OWN composer (TipTap/ProseMirror) to insert a prompt and
+// either submit it (real) or insert → read back → clear WITHOUT submitting
+// (dryRun). The composer is a contenteditable DIV (aria-label "Message draft
+// N"); a plain .value set won't register. We focus it (Runtime.evaluate)
+// then insert with CDP Input.insertText (real typing, handled natively by
+// ProseMirror/TipTap — more reliable than document.execCommand in a
+// background CDP window). The Send action is the composer's primary icon
+// button
+// (aria-label "Send"; "Interrupt" when the agent is running).
+//
+// SAFETY: cdpSendPrompt(text, {dryRun:true}) is net-zero (no message sent,
+// composer left empty) — the approved way to test the insertion path against
+// a live Bionic. A real send ({dryRun:false}) submits into whichever session
+// is currently active in the desktop app — verify that ONLY on the user's
+// phone (the acceptance gate).
+
+function cdpCommand(wsUrl, method, params, timeoutMs) {
+  // Send ONE arbitrary CDP command (not just Runtime.evaluate) and await its
+  // result. Needed for Input.insertText (real text insertion) in the
+  // prompt-sending flow.
+  return new Promise((resolve, reject) => {
+    let ws;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws && ws.close(); } catch { /* ignore */ }
+      reject(new Error('CDP command timed out after ' + timeoutMs + 'ms'));
+    }, timeoutMs);
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ws && ws.close(); } catch { /* ignore */ }
+      if (err) reject(err); else resolve(val);
+    };
+    try { ws = new WebSocket(wsUrl); } catch (e) { clearTimeout(timer); reject(e); return; }
+    ws.addEventListener('open', () => {
+      ws.send(JSON.stringify({ id: 1, method, params: params || {} }));
+    });
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (msg.id !== 1) return;
+      if (msg.error) return done(new Error(msg.error.message || 'CDP error'));
+      const r = msg.result || {};
+      if (r.exceptionDetails) return done(new Error('page exception: ' + JSON.stringify(r.exceptionDetails)));
+      done(null, (r && r.result) ? r.result.value : r);
+    });
+    ws.addEventListener('error', () => done(new Error('CDP socket error')));
+  });
+}
+
+function cdpPromptFocusExpression() {
+  return `
+(function(){
+  function vis(el){ var r=el.getBoundingClientRect(); return r.width>20 && r.height>10; }
+  var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
+  var comp=null;
+  for(var i=0;i<comps.length;i++){ if(((comps[i].getAttribute('aria-label')||'').indexOf('Message draft')===0) && vis(comps[i])){ comp=comps[i]; break; } }
+  if(!comp){ var pms=Array.prototype.slice.call(document.querySelectorAll('.tiptap.ProseMirror, .ProseMirror')); for(var j=0;j<pms.length;j++){ if(vis(pms[j])){ comp=pms[j]; break; } } }
+  if(!comp) return {ok:false, error:'no composer found — is a session open in the Bionic desktop app?'};
+  comp.focus();
+  try{ var s=window.getSelection(); var r=document.createRange(); r.selectNodeContents(comp); r.collapse(false); if(s){s.removeAllRanges();s.addRange(r);} }catch(e){}
+  return {ok:true, focused:true, len:((comp.innerText)||'').replace(/\\s+/g,'').length};
+})()
+`;
+}
+
+function cdpPromptReadbackClearExpression() {
+  return `
+(function(){
+  function vis(el){ var r=el.getBoundingClientRect(); return r.width>20 && r.height>10; }
+  var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
+  var comp=null;
+  for(var i=0;i<comps.length;i++){ if(((comps[i].getAttribute('aria-label')||'').indexOf('Message draft')===0) && vis(comps[i])){ comp=comps[i]; break; } }
+  if(!comp){ var pms=Array.prototype.slice.call(document.querySelectorAll('.tiptap.ProseMirror, .ProseMirror')); for(var j=0;j<pms.length;j++){ if(vis(pms[j])){ comp=pms[j]; break; } } }
+  if(!comp) return {ok:false, error:'no composer found'};
+  var before=((comp.innerText)||'').replace(/\\s+/g,'').length;
+  function clearAll(el){ try{ el.focus(); var s=window.getSelection(); var r=document.createRange(); r.selectNodeContents(el); if(s){s.removeAllRanges();s.addRange(r);} document.execCommand('delete',false,null);}catch(e){} }
+  clearAll(comp);
+  var after=((comp.innerText)||'').replace(/\\s+/g,'').length;
+  return {ok: (before>0 && after===0), insertedLen:before, remainingLen:after};
+})()
+`;
+}
+
+function cdpPromptSendExpression() {
+  return `
+(function(){
+  function vis(el){ var r=el.getBoundingClientRect(); return r.width>10 && r.height>10; }
+  var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
+  var comp=null;
+  for(var i=0;i<comps.length;i++){ if(((comps[i].getAttribute('aria-label')||'').indexOf('Message draft')===0) && vis(comps[i])){ comp=comps[i]; break; } }
+  if(!comp) return {ok:false, error:'no composer found — is a session open in the Bionic desktop app?'};
+  var container=comp;
+  for(var k=0;k<6 && container.parentElement;k++){ container=container.parentElement; }
+  var btns=Array.prototype.slice.call((container||document).querySelectorAll('button, [role="button"]'));
+  var send=null, hasInterrupt=false;
+  for(var m=0;m<btns.length;m++){ var bal=btns[m].getAttribute('aria-label')||''; if(bal==='Send' && vis(btns[m]) && !send) send=btns[m]; if(bal==='Interrupt' && vis(btns[m]) && !hasInterrupt) hasInterrupt=true; }
+  var textLen=((comp.innerText)||'').replace(/\\s+/g,'').length;
+  if(textLen===0) return {ok:false, error:'composer is empty (nothing to send)'};
+  if(hasInterrupt && !send) return {ok:false, error:'agent is running (only Interrupt available) — wait for it to finish'};
+  if(!send) return {ok:false, error:'no Send button found in the composer'};
+  if(send.disabled) return {ok:false, error:'Send is disabled (is the composer empty?)'};
+  if(send.scrollIntoView) send.scrollIntoView();
+  send.click();
+  return {ok:true, clicked:'Send', textLenSent:textLen};
+})()
+`;
+}
+
+async function cdpSendPrompt(text, opts = {}) {
+  const dryRun = !!(opts && opts.dryRun);
+  let targets;
+  try {
+    targets = await cdpListTargets();
+  } catch (e) {
+    return { ok: false, dryRun, error: 'CDP not reachable at ' + CDP_HOST + ':' + CDP_PORT +
+      ' — is Bionic running with --remote-debugging-port=' + CDP_PORT + '? (' + (e.message || e) + ')' };
+  }
+  const page = pickBionicPage(targets);
+  if (!page) {
+    return { ok: false, dryRun, error: 'No Bionic page found in CDP targets — open a session in the desktop app' };
+  }
+  const target = { title: page.title, url: page.url };
+  try {
+    // 1. Focus the composer + put the caret at the end.
+    const focus = await cdpCommand(page.webSocketDebuggerUrl, 'Runtime.evaluate',
+      { expression: cdpPromptFocusExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    if (!(focus && focus.ok)) {
+      return { ok: false, dryRun, target, focus: focus || {}, error: (focus && focus.error) || 'could not focus the composer' };
+    }
+    // 2. Insert the text via CDP Input.insertText (real typing; ProseMirror
+    //    handles it natively).
+    await cdpCommand(page.webSocketDebuggerUrl, 'Input.insertText', { text }, CDP_TIMEOUT_MS);
+    // 3. dryRun: read back + clear (net-zero). real: click Send.
+    if (dryRun) {
+      const clear = await cdpCommand(page.webSocketDebuggerUrl, 'Runtime.evaluate',
+        { expression: cdpPromptReadbackClearExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+      return { ok: !!(clear && clear.ok), dryRun, target, focus, clear };
+    }
+    const send = await cdpCommand(page.webSocketDebuggerUrl, 'Runtime.evaluate',
+      { expression: cdpPromptSendExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    return { ok: !!(send && send.ok), dryRun, target, focus, send };
+  } catch (e) {
+    return { ok: false, dryRun, target, error: 'CDP send failed: ' + (e.message || e) };
+  }
+}
+
 export {
   CDP_HOST, CDP_PORT, CDP_TIMEOUT_MS,
   readBody, cdpListTargets, pickBionicPage,
-  cdpClickExpression, cdpEvaluate, cdpApprove,
+  cdpClickExpression, cdpEvaluate, cdpApprove, cdpCommand,
+  cdpPromptFocusExpression, cdpPromptReadbackClearExpression, cdpPromptSendExpression, cdpSendPrompt,
 };

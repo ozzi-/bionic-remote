@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { readBody, cdpApprove } from './cdp.mjs';
+import { readBody, cdpApprove, cdpSendPrompt } from './cdp.mjs';
 
 const PORT = Number(process.env.BRIDGE_PORT || 8443);
 const BIND_ADDR = process.env.BRIDGE_BIND || '0.0.0.0';
@@ -735,6 +735,41 @@ const server = http.createServer(async (req, res) => {
         }
         const cdp = await cdpApprove(chosen.label || choice);
         return sendJson(res, 200, { ok: !!cdp.ok, choice, label: chosen.label, cdp });
+      } finally { db.close(); }
+    }
+
+    // Send a prompt to the agent (M3b). Drives Bionic's OWN composer over CDP
+    // (insert the text, then click Send). The prompt lands in whichever session
+    // is currently ACTIVE in the Bionic desktop app — the session in the URL is
+    // a sanity check (it must exist) and the context the app is showing.
+    // `dryRun:true` inserts → reads back → clears WITHOUT submitting (net-zero;
+    // the approved way to test the path against a live Bionic).
+    const mPrompt = p.match(/^\/v1\/projects\/([^/]+)\/sessions\/([^/]+)\/prompt$/);
+    if (req.method === 'POST' && mPrompt) {
+      const pr = loadProjects().find((x) => x.id === decodeURIComponent(mPrompt[1]));
+      if (!pr) return sendJson(res, 404, { error: 'unknown project' });
+      if (!pr.dbPath) return sendJson(res, 503, { error: 'session store not found' });
+
+      const raw = await readBody(req);
+      let payload = {};
+      try { payload = JSON.parse(raw || '{}'); } catch { return sendJson(res, 400, { error: 'invalid JSON body' }); }
+      const text = payload.text;
+      const dryRun = !!payload.dryRun;
+      if (typeof text !== 'string' || text.trim().length === 0) {
+        return sendJson(res, 400, { error: 'missing or empty "text" (string required)' });
+      }
+
+      const db = openDb(pr.dbPath);
+      try {
+        const detail = sessionDetail(db, decodeURIComponent(mPrompt[2]));
+        if (!detail) return sendJson(res, 404, { error: 'unknown session' });
+        const cdp = await cdpSendPrompt(text, { dryRun });
+        return sendJson(res, 200, {
+          ok: !!cdp.ok,
+          dryRun,
+          session: { id: detail.id, name: detail.name },
+          cdp,
+        });
       } finally { db.close(); }
     }
 
