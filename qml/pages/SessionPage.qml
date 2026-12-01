@@ -81,6 +81,56 @@ Page {
     readonly property int fontMedium: Math.round(Theme.fontSizeMedium * fontScale)
     readonly property int fontSmall: Math.round(Theme.fontSizeSmall * fontScale)
 
+    // ---------------- copy + follow-latest state ----------------
+    // "Copied to clipboard" toast (bottom-center). Driven by copyToastText.
+    property string copyToastText: ""
+
+    // atBottomNow: read the live scroll position (all valid ListView props).
+    // Used to decide whether to keep following the newest message after a
+    // poll refresh, so a user reading older messages isn't yanked back down.
+    function atBottomNow() {
+        var maxScroll = list.contentHeight - list.height
+        return maxScroll <= 1 || list.contentY >= maxScroll - 1
+    }
+
+    // firstLoad: scroll to the bottom (latest message) on the first render.
+    // After that, only keep following if the user was already at the bottom.
+    property bool firstLoad: true
+
+    // Delayed bottom-scroll: calling positionViewAtEnd() right after
+    // populating the model is unreliable — the 29 dynamic-height items aren't
+    // laid out yet (contentHeight is still stale/estimated), so the view lands
+    // at the TOP. Qt.callLater fires BEFORE the layout pass, so it has the same
+    // problem. A short single-shot Timer fires on a later event-loop pass, by
+    // which time the ListView has real item heights and the pin sticks.
+    Timer {
+        id: scrollBottomTimer
+        interval: 250
+        repeat: false
+        triggeredOnStart: false
+        onTriggered: list.positionViewAtEnd()
+    }
+
+    function showCopied(msg) {
+        page.copyToastText = msg
+        copyToast.opacity = 1
+        copyToastTimer.restart()
+    }
+
+    // Copy the item's text to the system clipboard. Prefer the plain-text form
+    // (model.text) so the clipboard holds clean text, not HTML markup.
+    function copyItemText(plain, rich) {
+        var t = (plain !== "" ? plain : (rich !== "" ? rich : ""))
+        if (t === "") {
+            page.showCopied(qsTr("Nothing to copy"))
+            return
+        }
+        var res = client.copyToClipboard(t)
+        page.showCopied(res.indexOf("OK") === 0
+                        ? qsTr("Copied to clipboard")
+                        : qsTr("Clipboard unavailable"))
+    }
+
     // ---------------- helpers ----------------
 
     function formatDuration(ms) {
@@ -287,6 +337,9 @@ Page {
                 page.approvalStatus = ""
             var entries = data.entries || []
             var items = page.buildItems(entries)
+            // Capture scroll state before we mutate the model, so a refresh
+            // only re-pins to the newest message if the user was already there.
+            var wasAtBottom = page.atBottomNow()
             entryModel.clear()
             for (var i = 0; i < items.length; i++) {
                 var it = items[i]
@@ -303,6 +356,9 @@ Page {
                     "desc": it.desc || ""
                 })
             }
+            var first = page.firstLoad; page.firstLoad = false
+            if (first || wasAtBottom)
+                scrollBottomTimer.restart()
         }
 
         onApproveResult: {
@@ -317,6 +373,43 @@ Page {
     }
 
     // ---------------- UI ----------------
+
+    // "Copied to clipboard" toast: a transient pill at the bottom center that
+    // fades out via copyToastTimer. Silica has no built-in toast, so a small
+    // opacity-animated pill is the lightweight, dependency-free approach.
+    Item {
+        id: copyToast
+        // Must paint ABOVE the chat body + ListView (both declared after this
+        // item). Without an explicit z the toast is drawn behind the last
+        // bubble and is invisible even when its opacity is raised.
+        z: 10
+        anchors { bottom: parent.bottom; bottomMargin: 40; horizontalCenter: parent.horizontalCenter }
+        height: 56
+        width: copyToastLabel.implicitWidth + 48
+        opacity: 0
+        visible: opacity > 0.01
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 28
+            color: page.darkMode ? "#2C2C33" : "#1E1E22"
+            border.color: page.darkMode ? "#4A4A52" : "#000000"
+            border.width: 1
+        }
+        Label {
+            id: copyToastLabel
+            anchors.centerIn: parent
+            text: page.copyToastText
+            color: "#FFFFFF"
+            font.pixelSize: page.fontMedium
+        }
+        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Timer {
+            id: copyToastTimer
+            interval: 1400
+            onTriggered: copyToast.opacity = 0
+        }
+    }
 
     // Chat-body background: solid per-theme color so bubbles and cards sit
     // on a predictable surface regardless of the system wallpaper.
@@ -383,25 +476,49 @@ Page {
                 visible: model.view === "user"
                 width: parent.width - 2 * parent.mside
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
-                implicitHeight: uText.implicitHeight + 24
+                // The copy button (a Silica Button, ~64 tall) sits at the
+                // top-right, so reserve its height in the bubble.
+                implicitHeight: Math.max(uText.implicitHeight, 64) + 24
                 height: implicitHeight
 
                 Rectangle {
                     anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(uText.width + 28, parent.width)
+                    width: Math.min(Math.max(uText.width, 150) + 28, parent.width)
                     radius: 18
                     color: page.userBubbleColor
                 }
                 Text {
                     id: uText
-                    anchors { right: parent.right; rightMargin: 14; top: parent.top; topMargin: 12 }
-                    width: Math.min(uText.implicitWidth, parent.width - 28)
+                    anchors {
+                        right: parent.right; rightMargin: 44
+                        left: parent.left; leftMargin: 14
+                        top: parent.top; topMargin: 12
+                    }
+                    // Width constrained so it clears the top-right copy button on
+                    // the first line(s) — see uCopyBtn.
+                    width: Math.min(uText.implicitWidth, parent.width - 44 - 14)
                     // Markdown rendered by the bridge as Qt-RichText-compatible HTML.
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.userTextColor
                     font.pixelSize: page.fontLarge
                     wrapMode: Text.Wrap
+                }
+                // Copy button: a TEXT Silica Button (mirrors the working Expand).
+                // On this Qt 5.6 / vboxtouch-injection stack a plain MouseArea and
+                // the icon-only IconButton (both raw Private.SilicaMouseArea) do
+                // NOT deliver an injected press→click; only the text Button (which
+                // wires DragFilter.begin/end + preventStealing) fires. Icon kept
+                // for clarity; the TEXT is what makes it fire.
+                Button {
+                    id: uCopyBtn
+                    anchors { right: parent.right; top: parent.top; topMargin: 10; rightMargin: 10 }
+                    width: 150
+                    height: 64
+                    text: qsTr("Copy")
+                    icon.source: "image://theme/icon-m-clipboard"
+                    color: page.brandColor
+                    onClicked: page.copyItemText(model.text, model.html)
                 }
             }
 
@@ -411,25 +528,42 @@ Page {
                 visible: model.view === "assistant"
                 width: parent.width - 2 * parent.mside
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
-                implicitHeight: aText.implicitHeight + 24
+                // The copy button sits at the top-right; reserve its height.
+                implicitHeight: Math.max(aText.implicitHeight, 64) + 24
                 height: implicitHeight
 
                 Rectangle {
                     anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(aText.width + 28, parent.width)
+                    width: Math.min(Math.max(aText.width, 150) + 28, parent.width)
                     radius: 18
                     color: page.assistBubbleColor
                 }
                 Text {
                     id: aText
-                    anchors { left: parent.left; leftMargin: 14; top: parent.top; topMargin: 12 }
-                    width: Math.min(aText.implicitWidth, parent.width - 28)
+                    anchors {
+                        left: parent.left; leftMargin: 14
+                        right: parent.right; rightMargin: 44
+                        top: parent.top; topMargin: 12
+                    }
+                    width: Math.min(aText.implicitWidth, parent.width - 14 - 44)
                     // Markdown rendered by the bridge as Qt-RichText-compatible HTML.
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.fgColor
                     font.pixelSize: page.fontLarge
                     wrapMode: Text.Wrap
+                }
+                // Copy button — TEXT Silica Button (see uCopyBtn for why a raw
+                // MouseArea / icon-only IconButton does not fire under taps).
+                Button {
+                    id: aCopyBtn
+                    anchors { right: parent.right; top: parent.top; topMargin: 10; rightMargin: 10 }
+                    width: 150
+                    height: 64
+                    text: qsTr("Copy")
+                    icon.source: "image://theme/icon-m-clipboard"
+                    color: page.brandColor
+                    onClicked: page.copyItemText(model.text, model.html)
                 }
             }
 
@@ -471,8 +605,8 @@ Page {
                     Label {
                         id: headerLabel
                         anchors.left: parent.left
-                        // Leave room for the toggle button on the right.
-                        width: parent.width - 190
+                        // Leave room for the Copy + Expand buttons on the right.
+                        width: parent.width - 372
                         // Qt 5.6: qsTr() returns a QVariant — bare qsTr and string
                         // concatenation are safe, but calling methods on it (or
                         // wrapping in String()) throws and the label renders empty.
@@ -491,7 +625,7 @@ Page {
                     Label {
                         id: sublineLabel
                         anchors { left: parent.left; top: headerLabel.bottom; topMargin: 2 }
-                        width: parent.width - 190
+                        width: parent.width - 372
                         text: model.subline !== "" ? qsTr("Worked for ") + model.subline : ""
                         visible: model.subline !== ""
                         color: page.mutedColor
@@ -499,23 +633,43 @@ Page {
                         elide: Text.ElideRight
                     }
 
-                    // Expand / Collapse toggle. MUST be a Silica Button, not a
-                    // MouseArea: Silica's Button runs a DragFilter that hands a
-                    // drag back to the list (onCanceled / preventStealing), so a
-                    // flick that STARTS on the button still scrolls. A plain
-                    // MouseArea grabs the touch — that is exactly why the old
-                    // whole-card MouseArea made scrolling impossible (every
-                    // scroll starting on a card toggled it instead).
-                    Button {
-                        id: expandBtn
+                    // Row of actions on the right: Copy + Expand/Collapse.
+                    // Both are Silica Buttons (NOT MouseAreas) so each runs a
+                    // DragFilter and hands a drag back to the list — a flick that
+                    // STARTS on either button still scrolls. A plain MouseArea
+                    // grabs the touch, which is exactly why the old whole-card
+                    // MouseArea made scrolling impossible.
+                    Item {
+                        id: cardActions
                         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                        width: 200
-                        height: 64
-                        text: card.cardExpanded ? qsTr("Collapse") : qsTr("Expand")
-                        color: page.brandColor
-                        onClicked: {
-                            card.cardExpanded = !card.cardExpanded
-                            page.setExpanded(model.sig, card.cardExpanded)
+                        width: uCopy.width + 12 + expandBtn.width
+                        height: expandBtn.height
+
+                        // Copy the card's text (thinking / tool output / compaction
+                        // summary) to the clipboard. TEXT Silica Button (NOT a raw
+                        // MouseArea / icon-only IconButton) — see uCopyBtn for why.
+                        Button {
+                            id: uCopy
+                            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                            width: 150
+                            height: 64
+                            text: qsTr("Copy")
+                            icon.source: "image://theme/icon-m-clipboard"
+                            color: page.brandColor
+                            onClicked: page.copyItemText(model.text, model.html)
+                        }
+
+                        Button {
+                            id: expandBtn
+                            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            width: 200
+                            height: 64
+                            text: card.cardExpanded ? qsTr("Collapse") : qsTr("Expand")
+                            color: page.brandColor
+                            onClicked: {
+                                card.cardExpanded = !card.cardExpanded
+                                page.setExpanded(model.sig, card.cardExpanded)
+                            }
                         }
                     }
 

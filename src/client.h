@@ -28,6 +28,12 @@ public:
     Q_INVOKABLE void testConnection();
     Q_INVOKABLE void approveChoice(const QString &projectId, const QString &sessionId, const QString &choice);
 
+    // Copy text to the system clipboard. Returns a status string:
+    // "OK len=N" on success, or NO_APP / NO_CLIPBOARD / MISMATCH on failure.
+    // Qt.clipboard is UNAVAILABLE in the SFOS 5.1 QML stack (evaluates to
+    // undefined), so clipboard access goes through QGuiApplication::clipboard().
+    Q_INVOKABLE QString copyToClipboard(const QString &text);
+
 Q_SIGNALS:
     void fontScaleChanged();
 

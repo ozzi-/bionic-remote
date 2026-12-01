@@ -8,6 +8,8 @@
 #include <QSettings>
 #include <QDebug>
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QClipboard>
 
 Client::Client(QObject *parent)
     : QObject(parent)
@@ -107,6 +109,27 @@ void Client::approveChoice(const QString &projectId, const QString &sessionId, c
     doPost(Approve, QStringLiteral("/v1/projects/") + projectId
              + QStringLiteral("/sessions/") + sessionId
              + QStringLiteral("/approve"), body);
+}
+
+QString Client::copyToClipboard(const QString &text)
+{
+    // QGuiApplication::clipboard() is a static returning QClipboard* (there is
+    // NO QGuiApplication::instance() override in this Qt build — it inherits
+    // QCoreApplication::instance() which yields the wrong base type).
+    QClipboard *cb = QGuiApplication::clipboard();
+    if (!cb) {
+        qInfo().noquote() << QStringLiteral("[BRC] copyToClipboard: NO_CLIPBOARD");
+        return QStringLiteral("NO_CLIPBOARD");
+    }
+    cb->setText(text);
+    const QString back = cb->text();
+    const bool okc = (back == text);
+    qInfo().noquote() << QStringLiteral("[BRC] copyToClipboard: %1 (requested=%2 got=%3)")
+            .arg(okc ? QStringLiteral("OK") : QStringLiteral("MISMATCH"))
+            .arg(text.length()).arg(back.length());
+    if (okc)
+        return QStringLiteral("OK len=") + QString::number(text.length());
+    return QStringLiteral("MISMATCH got=") + QString::number(back.length());
 }
 
 void Client::doFetch(Endpoint endpoint, const QString &path)

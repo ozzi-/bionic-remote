@@ -1,3 +1,12 @@
+* Mon Nov 30 2026 ozzi- <oz@oz-web.com> 0.1.0-18
+- Session view opens scrolled to the latest message: a 250 ms single-shot
+  timer pins the list to the end only after the items have computed their
+  real heights (Qt.callLater fired before the layout pass and landed at the
+  top of the transcript).
+- Copy any message, thinking, tool-call or compaction text: each element now
+  carries a clipboard button that copies its plain text, with a
+  "Copied to clipboard" toast for feedback.
+
 * Mon Nov 30 2026 ozzi- <oz@oz-web.com> 0.1.0-17
 - Fix font-size setting not applying: the slider called
   `client.setFontScale(v)`, but setFontScale is only the Q_PROPERTY WRITE
