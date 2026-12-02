@@ -29,8 +29,10 @@ public:
     Q_INVOKABLE void approveChoice(const QString &projectId, const QString &sessionId, const QString &choice);
 
     // Send a prompt to the agent (M3b). POSTs to the bridge's /prompt route,
-    // which drives Bionic's own composer over CDP (insert + Send). The prompt
-    // lands in whichever session is currently active in the desktop app.
+    // which drives Bionic's own UI over CDP: switch the desktop to the (projectId,
+    // sessionId) session, focus the composer, insert the text, then click Send.
+    // So the prompt lands in EXACTLY the session the caller names, regardless
+    // of which session was previously active in the desktop app.
     Q_INVOKABLE void sendPrompt(const QString &projectId, const QString &sessionId, const QString &text);
 
     // Copy text to the system clipboard. Returns a status string:

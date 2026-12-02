@@ -1,7 +1,8 @@
 // bridge/cdp.mjs — Chrome DevTools Protocol helpers used to drive Bionic's
-// OWN UI for remote approve/deny (M3a). The choice is clicked through Bionic's
-// real code path (not a raw DB write, which it would not pick up and could
-// corrupt). Requires Bionic to be running with a remote-debugging port.
+// OWN UI for remote approve/deny (M3a) and prompt-sending (M3b). Choices and
+// prompts are submitted through Bionic's real code path (not a raw DB write,
+// which it would not pick up and could corrupt). Requires Bionic to be
+// running with a remote-debugging port.
 //
 // Pure module, no side effects, so it can be unit-tested against a mock
 // Chromium without starting the bridge server.
@@ -154,25 +155,30 @@ async function cdpApprove(label) {
 }
 
 // ── Prompt sending (M3b) ──────────────────────────────────────────────
-// Drives Bionic's OWN composer (TipTap/ProseMirror) to insert a prompt and
-// either submit it (real) or insert → read back → clear WITHOUT submitting
-// (dryRun). The composer is a contenteditable DIV (aria-label "Message draft
-// N"); a plain .value set won't register. We focus it (Runtime.evaluate)
-// then insert with CDP Input.insertText (real typing, handled natively by
-// ProseMirror/TipTap — more reliable than document.execCommand in a
-// background CDP window). The Send action is the composer's primary icon
-// button
-// (aria-label "Send"; "Interrupt" when the agent is running).
+// Drives Bionic's OWN composer (TipTap/ProseMirror) to:
+//   1. switch the desktop to the TARGET session (its sidebar button),
+//   2. focus the composer with a REAL mouse click (programmatic .focus() does
+//      NOT register in ProseMirror after a session switch — that is the bug
+//      that made the phone's send button appear to "do nothing"),
+//   3. insert the text with CDP Input.insertText (real typing, handled
+//      natively by ProseMirror/TipTap),
+//   4. either submit (click the Send button) or — for dryRun — read back the
+//      text and clear it (net-zero, the approved way to test against live Bionic).
+//
+// The composer is a contenteditable DIV (aria-label "Message draft 1"); a
+// plain .value set won't register. Bionic renders the composer as duplicate
+// nodes, so all "read/clear" logic inspects every composer. The Send action is
+// the composer's primary icon button (aria-label "Send"; "Interrupt" when the
+// agent is running).
 //
 // SAFETY: cdpSendPrompt(text, {dryRun:true}) is net-zero (no message sent,
-// composer left empty) — the approved way to test the insertion path against
-// a live Bionic. A real send ({dryRun:false}) submits into whichever session
-// is currently active in the desktop app — verify that ONLY on the user's
-// phone (the acceptance gate).
+// composer left empty) — the approved way to test the insertion path against a
+// live Bionic. A real send ({dryRun:false}) submits into the TARGET session
+// (the one the caller passes) — verify a real send ONLY on the user's phone.
 
 function cdpCommand(wsUrl, method, params, timeoutMs) {
   // Send ONE arbitrary CDP command (not just Runtime.evaluate) and await its
-  // result. Needed for Input.insertText (real text insertion) in the
+  // result. Needed for Input.insertText / Input.dispatchMouseEvent in the
   // prompt-sending flow.
   return new Promise((resolve, reject) => {
     let ws;
@@ -207,67 +213,123 @@ function cdpCommand(wsUrl, method, params, timeoutMs) {
   });
 }
 
-function cdpPromptFocusExpression() {
+// Switch the desktop to a specific session by clicking its sidebar button
+// (button[data-bionic-session-id="<sid>"]). Bionic renders recent sessions as
+// such buttons (across projects), so this also switches the active project.
+// Returns the session's display name so the caller can poll the selected tab.
+function cdpSwitchExpression(sid) {
   return `
 (function(){
-  function vis(el){ var r=el.getBoundingClientRect(); return r.width>20 && r.height>10; }
-  var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
-  var comp=null;
-  for(var i=0;i<comps.length;i++){ if(((comps[i].getAttribute('aria-label')||'').indexOf('Message draft')===0) && vis(comps[i])){ comp=comps[i]; break; } }
-  if(!comp){ var pms=Array.prototype.slice.call(document.querySelectorAll('.tiptap.ProseMirror, .ProseMirror')); for(var j=0;j<pms.length;j++){ if(vis(pms[j])){ comp=pms[j]; break; } } }
-  if(!comp) return {ok:false, error:'no composer found — is a session open in the Bionic desktop app?'};
-  comp.focus();
-  try{ var s=window.getSelection(); var r=document.createRange(); r.selectNodeContents(comp); r.collapse(false); if(s){s.removeAllRanges();s.addRange(r);} }catch(e){}
-  return {ok:true, focused:true, len:((comp.innerText)||'').replace(/\\s+/g,'').length};
+  var sid=${JSON.stringify(String(sid || ''))};
+  if(!sid) return {ok:false, error:'no session id given'};
+  var b=document.querySelector('[data-bionic-session-id="'+sid+'"]');
+  if(!b) return {ok:false, error:'session '+sid+' is not in the desktop session list — open it once in the desktop app'};
+  var name=(b.textContent||'').replace(/\\s+/g,' ').trim();
+  if(b.scrollIntoView) try{ b.scrollIntoView({block:'center'}); }catch(e){}
+  b.click();
+  return {ok:true, name:name};
 })()
 `;
 }
 
-function cdpPromptReadbackClearExpression() {
+// True once the selected tab matches the target session's name (switch landed).
+function cdpActiveCheckExpression(name) {
+  return `
+(function(){
+  var want=${JSON.stringify(String(name || ''))};
+  function norm(s){ return (s||'').toLowerCase().replace(/\\s+/g,' ').trim(); }
+  var t=document.querySelector('[role="tab"][aria-selected="true"]');
+  var cur=t ? (t.textContent||'').replace(/\\s+/g,' ').trim() : '';
+  return {active: (want!=='' && norm(cur)===norm(want)), cur:cur};
+})()
+`;
+}
+
+// Center of the active session's composer (first visible "Message draft").
+function cdpComposerCenterExpression() {
   return `
 (function(){
   function vis(el){ var r=el.getBoundingClientRect(); return r.width>20 && r.height>10; }
   var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
   var comp=null;
   for(var i=0;i<comps.length;i++){ if(((comps[i].getAttribute('aria-label')||'').indexOf('Message draft')===0) && vis(comps[i])){ comp=comps[i]; break; } }
-  if(!comp){ var pms=Array.prototype.slice.call(document.querySelectorAll('.tiptap.ProseMirror, .ProseMirror')); for(var j=0;j<pms.length;j++){ if(vis(pms[j])){ comp=pms[j]; break; } } }
-  if(!comp) return {ok:false, error:'no composer found'};
-  var before=((comp.innerText)||'').replace(/\\s+/g,'').length;
-  function clearAll(el){ try{ el.focus(); var s=window.getSelection(); var r=document.createRange(); r.selectNodeContents(el); if(s){s.removeAllRanges();s.addRange(r);} document.execCommand('delete',false,null);}catch(e){} }
-  clearAll(comp);
-  var after=((comp.innerText)||'').replace(/\\s+/g,'').length;
+  if(!comp) return {ok:false, error:'no composer found — is a session open in the Bionic desktop app?'};
+  var r=comp.getBoundingClientRect();
+  return {ok:true, x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};
+})()
+`;
+}
+
+// Read back the inserted length and clear it (net-zero dry-run). Bionic renders
+// the composer as duplicate nodes, so check/clear ALL of them.
+function cdpPromptReadbackClearExpression() {
+  return `
+(function(){
+  var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
+  function lenAll(){ var n=0; for(var i=0;i<comps.length;i++){ n+=((comps[i].innerText)||'').replace(/\\s+/g,'').length; } return n; }
+  var before=lenAll();
+  for(var i=0;i<comps.length;i++){ var c=comps[i]; if(((c.innerText)||'').replace(/\\s+/g,'').length>0){ try{ c.focus(); var s=window.getSelection(); var r=document.createRange(); r.selectNodeContents(c); if(s){s.removeAllRanges();s.addRange(r);} document.execCommand('delete',false,null);}catch(e){} } }
+  var after=lenAll();
   return {ok: (before>0 && after===0), insertedLen:before, remainingLen:after};
 })()
 `;
 }
 
+// Click the composer's Send button (aria-label "Send"; "Interrupt" when the
+// agent is running). The prompt has already been inserted, so Send is enabled.
 function cdpPromptSendExpression() {
   return `
 (function(){
   function vis(el){ var r=el.getBoundingClientRect(); return r.width>10 && r.height>10; }
   var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
-  var comp=null;
-  for(var i=0;i<comps.length;i++){ if(((comps[i].getAttribute('aria-label')||'').indexOf('Message draft')===0) && vis(comps[i])){ comp=comps[i]; break; } }
-  if(!comp) return {ok:false, error:'no composer found — is a session open in the Bionic desktop app?'};
-  var container=comp;
-  for(var k=0;k<6 && container.parentElement;k++){ container=container.parentElement; }
-  var btns=Array.prototype.slice.call((container||document).querySelectorAll('button, [role="button"]'));
+  var textLen=0; for(var i=0;i<comps.length;i++){ textLen+=((comps[i].innerText)||'').replace(/\\s+/g,'').length; }
+  if(textLen===0) return {ok:false, error:'composer is empty (nothing to send)'};
+  var btns=Array.prototype.slice.call(document.querySelectorAll('button, [role="button"]'));
   var send=null, hasInterrupt=false;
   for(var m=0;m<btns.length;m++){ var bal=btns[m].getAttribute('aria-label')||''; if(bal==='Send' && vis(btns[m]) && !send) send=btns[m]; if(bal==='Interrupt' && vis(btns[m]) && !hasInterrupt) hasInterrupt=true; }
-  var textLen=((comp.innerText)||'').replace(/\\s+/g,'').length;
-  if(textLen===0) return {ok:false, error:'composer is empty (nothing to send)'};
   if(hasInterrupt && !send) return {ok:false, error:'agent is running (only Interrupt available) — wait for it to finish'};
-  if(!send) return {ok:false, error:'no Send button found in the composer'};
-  if(send.disabled) return {ok:false, error:'Send is disabled (is the composer empty?)'};
-  if(send.scrollIntoView) send.scrollIntoView();
+  if(!send) return {ok:false, error:'no Send button found'};
+  if(send.scrollIntoView) try{ send.scrollIntoView(); }catch(e){}
   send.click();
   return {ok:true, clicked:'Send', textLenSent:textLen};
 })()
 `;
 }
 
+const cdpSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Clear whatever is in the composer(s) (removes any leftover text so a send
+// contains exactly the caller's prompt). Bionic renders the composer as
+// duplicate nodes, so clear every non-empty one.
+function cdpClearComposerExpression() {
+  return `
+(function(){
+  var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
+  for(var i=0;i<comps.length;i++){ var c=comps[i]; if(((c.innerText)||'').replace(/\\s+/g,'').length>0){ try{ c.focus(); var s=window.getSelection(); var r=document.createRange(); r.selectNodeContents(c); if(s){s.removeAllRanges();s.addRange(r);} document.execCommand('delete',false,null);}catch(e){} } }
+  return {cleared:true};
+})()
+`;
+}
+
+// Poll (up to timeoutMs) until the selected tab matches `name` (switch done).
+async function cdpWaitActive(wsUrl, name, timeoutMs) {
+  if (!name) return { active: true };
+  const start = Date.now();
+  let last = null;
+  while (Date.now() - start < timeoutMs) {
+    try {
+      last = await cdpCommand(wsUrl, 'Runtime.evaluate',
+        { expression: cdpActiveCheckExpression(name), returnByValue: true }, 1500);
+      if (last && last.active) return { active: true, cur: last.cur };
+    } catch { /* retry on transient CDP hiccup */ }
+    await new Promise((res) => setTimeout(res, 200));
+  }
+  return { active: false, cur: (last && last.cur) || '' };
+}
+
 async function cdpSendPrompt(text, opts = {}) {
   const dryRun = !!(opts && opts.dryRun);
+  const sessionId = (opts && opts.sessionId) || '';
   let targets;
   try {
     targets = await cdpListTargets();
@@ -280,25 +342,48 @@ async function cdpSendPrompt(text, opts = {}) {
     return { ok: false, dryRun, error: 'No Bionic page found in CDP targets — open a session in the desktop app' };
   }
   const target = { title: page.title, url: page.url };
+  const ws = page.webSocketDebuggerUrl;
   try {
-    // 1. Focus the composer + put the caret at the end.
-    const focus = await cdpCommand(page.webSocketDebuggerUrl, 'Runtime.evaluate',
-      { expression: cdpPromptFocusExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
-    if (!(focus && focus.ok)) {
-      return { ok: false, dryRun, target, focus: focus || {}, error: (focus && focus.error) || 'could not focus the composer' };
+    // 1. Switch the desktop to the target session (if one was given).
+    let switchInfo = null;
+    if (sessionId) {
+      const sw = await cdpCommand(ws, 'Runtime.evaluate',
+        { expression: cdpSwitchExpression(sessionId), returnByValue: true }, CDP_TIMEOUT_MS);
+      if (!(sw && sw.ok)) {
+        return { ok: false, dryRun, target, switch: sw || {}, error: (sw && sw.error) || 'could not find the target session in the desktop' };
+      }
+      switchInfo = { name: sw.name };
+      const ready = await cdpWaitActive(ws, sw.name, 3000);
+      switchInfo.active = ready.active;
+      switchInfo.cur = ready.cur;
     }
-    // 2. Insert the text via CDP Input.insertText (real typing; ProseMirror
-    //    handles it natively).
-    await cdpCommand(page.webSocketDebuggerUrl, 'Input.insertText', { text }, CDP_TIMEOUT_MS);
-    // 3. dryRun: read back + clear (net-zero). real: click Send.
+    // 2. Real mouse click on the composer center (focus + caret).
+    const pos = await cdpCommand(ws, 'Runtime.evaluate',
+      { expression: cdpComposerCenterExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    if (!(pos && pos.ok)) {
+      return { ok: false, dryRun, target, switch: switchInfo, error: (pos && pos.error) || 'could not locate the composer' };
+    }
+    await cdpCommand(ws, 'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: pos.x, y: pos.y, button: 'left', clickCount: 1 }, CDP_TIMEOUT_MS);
+    await cdpCommand(ws, 'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: pos.x, y: pos.y, button: 'left', clickCount: 1 }, CDP_TIMEOUT_MS);
+    // 3. Clear any leftover text so the send is exactly the caller's prompt.
+    await cdpCommand(ws, 'Runtime.evaluate',
+      { expression: cdpClearComposerExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    await cdpSleep(120);
+    // 4. Insert the text via CDP Input.insertText (real typing), then let
+    //    ProseMirror commit before we read back / send.
+    await cdpCommand(ws, 'Input.insertText', { text }, CDP_TIMEOUT_MS);
+    await cdpSleep(300);
+    // 5. dryRun: read back + clear (net-zero). real: click Send.
     if (dryRun) {
-      const clear = await cdpCommand(page.webSocketDebuggerUrl, 'Runtime.evaluate',
+      const clear = await cdpCommand(ws, 'Runtime.evaluate',
         { expression: cdpPromptReadbackClearExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
-      return { ok: !!(clear && clear.ok), dryRun, target, focus, clear };
+      return { ok: !!(clear && clear.ok), dryRun, target, switch: switchInfo, clear };
     }
-    const send = await cdpCommand(page.webSocketDebuggerUrl, 'Runtime.evaluate',
+    const send = await cdpCommand(ws, 'Runtime.evaluate',
       { expression: cdpPromptSendExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
-    return { ok: !!(send && send.ok), dryRun, target, focus, send };
+    return { ok: !!(send && send.ok), dryRun, target, switch: switchInfo, send };
   } catch (e) {
     return { ok: false, dryRun, target, error: 'CDP send failed: ' + (e.message || e) };
   }
@@ -308,5 +393,7 @@ export {
   CDP_HOST, CDP_PORT, CDP_TIMEOUT_MS,
   readBody, cdpListTargets, pickBionicPage,
   cdpClickExpression, cdpEvaluate, cdpApprove, cdpCommand,
-  cdpPromptFocusExpression, cdpPromptReadbackClearExpression, cdpPromptSendExpression, cdpSendPrompt,
+  cdpSwitchExpression, cdpActiveCheckExpression, cdpComposerCenterExpression,
+  cdpClearComposerExpression,
+  cdpPromptReadbackClearExpression, cdpPromptSendExpression, cdpSendPrompt,
 };

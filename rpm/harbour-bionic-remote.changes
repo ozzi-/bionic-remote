@@ -1,3 +1,25 @@
+* Wed Dec 2 2026 ozzi- <oz@oz-web.com> 0.1.0-21
+- Fix prompt-sending targeting: a prompt now lands in EXACTLY the session the
+  phone selected, regardless of which session was active in the desktop app.
+  The bridge /prompt route now tells the CDP driver the target session id; the
+  driver clicks that session's sidebar button to switch the desktop to it, waits
+  until it is the active tab, then focuses the composer with a REAL mouse click
+  (the previous programmatic .focus() silently failed after a session switch,
+  which is why the phone's Send button appeared to "do nothing"), inserts the
+  text, and clicks the Send button.
+- Fix a whitespace-stripping bug in the CDP expressions: a backslash-s inside a
+  template literal is dropped by the JS parser, so the regex became /s+/g (which
+  strips the letter "s", not whitespace). This made the dry-run read-back count
+  the three \n placeholder nodes (7 instead of 5) and report a false failure.
+  All CDP regexes now use a doubled backslash so they reach the page as /\s+/g.
+- The phone-side already sends the correct project + session ids, so no app
+  behaviour changes here; this release ships the corrected bridge + an accurate
+  Client doc comment. bridge/cdp.mjs (cdpSwitchExpression, cdpActiveCheckExpression,
+  cdpComposerCenterExpression, cdpClearComposerExpression, cdpSendPrompt),
+  bridge/bridge.mjs (/prompt passes sessionId), src/client.h (doc). Verified with
+  net-zero dry-runs against a live Bionic (switch + insert + clear all PASS for
+  real chat sessions) and end-to-end through the production bridge.
+
 * Mon Dec 1 2026 ozzi- <oz@oz-web.com> 0.1.0-20
 - Send a message to the agent from the phone (M3b): a persistent composer at
   the bottom of the session view (multi-line input + Send button) posts the

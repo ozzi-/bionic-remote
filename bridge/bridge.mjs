@@ -738,11 +738,12 @@ const server = http.createServer(async (req, res) => {
       } finally { db.close(); }
     }
 
-    // Send a prompt to the agent (M3b). Drives Bionic's OWN composer over CDP
-    // (insert the text, then click Send). The prompt lands in whichever session
-    // is currently ACTIVE in the Bionic desktop app — the session in the URL is
-    // a sanity check (it must exist) and the context the app is showing.
-    // `dryRun:true` inserts → reads back → clears WITHOUT submitting (net-zero;
+    // Send a prompt to the agent (M3b). Drives Bionic's OWN UI over CDP:
+    // switch the desktop to the TARGET session (the one in the URL), focus the
+    // composer with a real click, insert the text, then click Send. So the
+    // prompt lands in EXACTLY the session the caller names, no matter which
+    // session was previously active on the desktop. `dryRun:true` does the same
+    // up to the send, then reads back + clears WITHOUT submitting (net-zero;
     // the approved way to test the path against a live Bionic).
     const mPrompt = p.match(/^\/v1\/projects\/([^/]+)\/sessions\/([^/]+)\/prompt$/);
     if (req.method === 'POST' && mPrompt) {
@@ -763,7 +764,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const detail = sessionDetail(db, decodeURIComponent(mPrompt[2]));
         if (!detail) return sendJson(res, 404, { error: 'unknown session' });
-        const cdp = await cdpSendPrompt(text, { dryRun });
+        const cdp = await cdpSendPrompt(text, { dryRun, sessionId: decodeURIComponent(mPrompt[2]) });
         return sendJson(res, 200, {
           ok: !!cdp.ok,
           dryRun,
