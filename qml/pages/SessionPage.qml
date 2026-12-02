@@ -285,6 +285,10 @@ Page {
     }
 
     function refresh() {
+        // Guard: never fetch with empty ids (the timer is always-on, see below,
+        // and this also covers any early fire before the ids are set).
+        if (page.projectId === "" || page.sessionId === "")
+            return
         client.fetchTranscript(page.projectId, page.sessionId, 150)
     }
 
@@ -312,12 +316,26 @@ Page {
 
     Component.onCompleted: refresh()
 
-    // Soft polling: only while the session is active AND this page is shown.
+    // Soft polling: always-on (running: true), matching ProjectsPage and
+    // SessionsPage. IMPORTANT — two bugs fixed here (both reported on phone):
+    //   1. "chat open but nothing auto-updates": the timer was gated on
+    //      page.sessionActive, which goes false the moment the agent finishes a
+    //      turn; that stops the timer, and since the timer is what re-detects
+    //      the agent coming back to life, it deadlocks. So it must NOT gate on
+    //      the bridge's `active` hint.
+    //   2. `running: page.active` was tried as the "only while visible" gate,
+    //      but on this Qt 5.6 / Silica stack page.active did not reliably track
+    //      the topmost page (the timer never fired while the chat was showing,
+    //      confirmed by the mock log: 319 projects + 396 sessions polls, but
+    //      only 4 transcript requests). The other pages use running: true and
+    //      poll fine, so we do the same. refresh() guards against empty ids.
+    // Cost is one small GET every 2.5s on Tailscale — soft. The page is destroyed
+    // when popped, so the timer stops with it.
     Timer {
         id: pollTimer
         interval: 2500
         repeat: true
-        running: page.active && page.sessionActive
+        running: true
         onTriggered: page.refresh()
     }
 

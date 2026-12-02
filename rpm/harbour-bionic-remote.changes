@@ -1,3 +1,20 @@
+* Wed Dec 2 2026 ozzi- <oz@oz-web.com> 0.1.0-23
+- Fix "chat open but nothing auto-updates" (reported on phone). The session
+  page's soft-poll timer was gated on the bridge's `active` hint
+  (running: page.active && page.sessionActive); that hint goes false the moment
+  the agent finishes a turn, which stopped the timer, and since the timer is
+  what would re-detect the agent coming back to life it deadlocked - so after
+  the first quiet moment the chat never updated again while you were looking at
+  it. The timer is now always-on (running: true), matching ProjectsPage and
+  SessionsPage, and refresh() guards against empty ids. (running: page.active
+  was tried as the "only-while-visible" gate but on this Qt 5.6 / Silica stack
+  page.active did not reliably track the topmost page - the mock log showed
+  319 projects + 396 sessions polls but only 4 transcript requests.) Verified
+  on the emulator with a live-update mock: new assistant lines appear
+  automatically every ~2.5s while the chat is open, and the view follows the
+  latest. Cost is one small GET per 2.5s on Tailscale; the timer stops when the
+  page is popped. qml/pages/SessionPage.qml (pollTimer, refresh).
+
 * Wed Dec 2 2026 ozzi- <oz@oz-web.com> 0.1.0-22
 - Fix the copy-icon / text overlap in the user and assistant bubbles. The
   text was rendering over (or clipped past) the clipboard icon instead of
