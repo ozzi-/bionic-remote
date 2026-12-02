@@ -1,3 +1,19 @@
+* Wed Dec 2 2026 ozzi- <oz@oz-web.com> 0.1.0-22
+- Fix the copy-icon / text overlap in the user and assistant bubbles. The
+  text was rendering over (or clipped past) the clipboard icon instead of
+  below it. Root cause: the bubble's background Rectangle carried an
+  anchors.right+width conflict (user side) and the text anchored to that
+  sibling background, so on this Qt 5.6 / Silica engine the text's width was
+  never resolved and it overflowed the bubble instead of wrapping. Both
+  bubbles now mirror the card's proven layout: the background uses
+  anchors.fill:parent, the copy button and the text anchor to the bubble
+  itself (parent), and the text uses anchors{left,top} + width:parent.width
+  - 2*pad — the exact combination the card's cardContent uses and which wraps
+  reliably. qml/pages/SessionPage.qml (userBubble, assistBubble).
+- Ship the corrected bridge from 0.1.0-21 (prompt now targets the exact session
+  the phone selected) with no app-side changes beyond the bubble layout fix and
+  removal of temporary send/approve diagnostics.
+
 * Wed Dec 2 2026 ozzi- <oz@oz-web.com> 0.1.0-21
 - Fix prompt-sending targeting: a prompt now lands in EXACTLY the session the
   phone selected, regardless of which session was active in the desktop app.

@@ -300,7 +300,7 @@ Page {
     // bridge /prompt route (which drives Bionic's own composer over CDP), and
     // refreshes the transcript on success so the new turn shows up.
     function doSend() {
-        var t = compText.text.trimmed()
+        var t = compText.text.trim()
         if (t === "" || page.sending)
             return
         page.lastPrompt = t
@@ -503,32 +503,34 @@ Page {
             property real mside: 14
 
             // ---------- user bubble (right) ----------
+            // Mirrors the card's PROVEN layout exactly: background uses
+            // anchors.fill:parent; the button and text anchor to `parent` (not to
+            // the sibling background, which on the user side carried an
+            // anchors.right+width conflict); the text uses anchors{left,top}+
+            // width:parent.width-2*pad — the same combination the card's
+            // cardContent uses and which wraps reliably on this Qt 5.6 engine.
             Item {
                 id: userBubble
                 visible: model.view === "user"
                 width: parent.width - 2 * parent.mside
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
-                // Copy icon sits on its own top row; the message text is below,
-                // full width. Bubble width follows the text (implicitWidth) so
-                // short messages stay narrow and long ones fill the row.
-                implicitHeight: uCopyBtn.height + 8 + uText.implicitHeight + 16
+                implicitHeight: uCopyBtn.height + 14 + 8 + uText.implicitHeight + 14
                 height: implicitHeight
 
                 Rectangle {
                     id: uBg
-                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(Math.max(uText.implicitWidth + 28, uCopyBtn.width + 28), parent.width)
+                    anchors.fill: parent
                     radius: 18
                     color: page.userBubbleColor
                 }
-                // Copy: icon-only button (no text — the old "Copy" label clipped at
-                // high font scale). A plain Silica Button (not IconButton) so it
-                // fires under the tap stack. Anchored to the bubble → within borders.
+                // Icon-only copy button (top-right). Plain Silica Button (not
+                // IconButton) so it fires under the tap stack; anchored to parent
+                // like the card's action buttons.
                 Button {
                     id: uCopyBtn
-                    anchors { right: uBg.right; top: uBg.top; topMargin: 8; rightMargin: 8 }
-                    width: 56
-                    height: 56
+                    anchors { right: parent.right; top: parent.top; topMargin: 14; rightMargin: 14 }
+                    width: 48
+                    height: 48
                     text: ""
                     icon.source: "image://theme/icon-m-clipboard"
                     color: page.userTextColor
@@ -537,11 +539,12 @@ Page {
                 Text {
                     id: uText
                     anchors {
-                        left: uBg.left; leftMargin: 14
-                        right: uBg.right; rightMargin: 14
-                        top: uCopyBtn.bottom + 4
+                        left: parent.left
+                        top: uCopyBtn.bottom
+                        topMargin: 8
+                        leftMargin: 14
                     }
-                    width: uBg.width - 28
+                    width: parent.width - 28
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.userTextColor
@@ -551,28 +554,28 @@ Page {
             }
 
             // ---------- assistant bubble (left) ----------
+            // Same proven layout as the user bubble above and the card: background
+            // anchors.fill:parent, button+text anchored to parent, text width from
+            // parent.width. (Anchoring to the sibling background is what broke it.)
             Item {
                 id: assistBubble
                 visible: model.view === "assistant"
                 width: parent.width - 2 * parent.mside
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
-                // Copy icon on its own top row; message text below, full width.
-                implicitHeight: aCopyBtn.height + 8 + aText.implicitHeight + 16
+                implicitHeight: aCopyBtn.height + 14 + 8 + aText.implicitHeight + 14
                 height: implicitHeight
 
                 Rectangle {
                     id: aBg
-                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(Math.max(aText.implicitWidth + 28, aCopyBtn.width + 28), parent.width)
+                    anchors.fill: parent
                     radius: 18
                     color: page.assistBubbleColor
                 }
-                // Copy: icon-only, within the bubble's top-left corner.
                 Button {
                     id: aCopyBtn
-                    anchors { left: aBg.left; top: aBg.top; topMargin: 8; leftMargin: 8 }
-                    width: 56
-                    height: 56
+                    anchors { left: parent.left; top: parent.top; topMargin: 14; leftMargin: 14 }
+                    width: 48
+                    height: 48
                     text: ""
                     icon.source: "image://theme/icon-m-clipboard"
                     color: page.fgColor
@@ -581,11 +584,12 @@ Page {
                 Text {
                     id: aText
                     anchors {
-                        left: aBg.left; leftMargin: 14
-                        right: aBg.right; rightMargin: 14
-                        top: aCopyBtn.bottom + 4
+                        left: parent.left
+                        top: aCopyBtn.bottom
+                        topMargin: 8
+                        leftMargin: 14
                     }
-                    width: aBg.width - 28
+                    width: parent.width - 28
                     text: model.html !== "" ? model.html : model.text
                     textFormat: model.html !== "" ? Text.RichText : Text.PlainText
                     color: page.fgColor
@@ -919,7 +923,7 @@ Page {
             text: ""
             icon.source: "image://theme/icon-m-message"
             color: page.brandColor
-            enabled: compText.text.trimmed().length > 0 && !page.sending
+            enabled: compText.text.trim().length > 0 && !page.sending
             onClicked: page.doSend()
         }
 
