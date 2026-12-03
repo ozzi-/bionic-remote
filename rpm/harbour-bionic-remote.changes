@@ -1,3 +1,18 @@
+* Thu Dec 03 2026 ozzi- <oz@oz-web.com> 0.1.0-24
+- Queue a prompt from the phone while the agent is already running. Previously
+  sending failed with "agent is running (only Interrupt available)" because the
+  CDP driver only looked for a "Send" button. Bionic's composer submit slot
+  actually shows, when the agent is running, an "Add to send queue" button on
+  TOP of a dimmed "Send" (both at the same position); when idle it shows just
+  "Send". The driver now picks "Add to send queue" when present (queues the
+  draft) else "Send" (sends now), verifies the TOPMOST button at that slot via
+  elementFromPoint so it never accidentally clicks the stacked "Interrupt" stop
+  control, and clicks with a real mouse event (a synthetic .click() would bypass
+  z-order and hit the dimmed button behind). The phone reports "Queued - Bionic
+  is busy, this runs next." vs "Sent to Bionic." from cdp.send.queued.
+  bridge/cdp.mjs (cdpSubmitButtonExpression, cdpSendPrompt step 6),
+  qml/pages/SessionPage.qml (onPromptResult).
+
 * Wed Dec 2 2026 ozzi- <oz@oz-web.com> 0.1.0-23
 - Fix "chat open but nothing auto-updates" (reported on phone). The session
   page's soft-poll timer was gated on the bridge's `active` hint

@@ -275,23 +275,50 @@ function cdpPromptReadbackClearExpression() {
 `;
 }
 
-// Click the composer's Send button (aria-label "Send"; "Interrupt" when the
-// agent is running). The prompt has already been inserted, so Send is enabled.
-function cdpPromptSendExpression() {
+// Locate the composer's submit button and report its center + the action a
+// click there performs. Bionic (verified live via CDP) shows, in the composer's
+// submit slot:
+//   - agent idle:    a "Send" button (opacity 1).
+//   - agent running: an "Add to send queue" button (opacity 1, ON TOP) with a
+//     dimmed "Send" (opacity 0.5) behind it, both at the SAME position.
+// So the presence of "Add to send queue" is the discriminator: when it's there
+// the agent is running and a click QUEUES the draft; otherwise a click SENDS it
+// now. We return the position and let the caller do a REAL mouse click there —
+// a synthetic .click() would bypass z-order and could hit the dimmed "Send".
+// ("Interrupt" is a separate stop control, not the submit slot.)
+function cdpSubmitButtonExpression() {
   return `
 (function(){
   function vis(el){ var r=el.getBoundingClientRect(); return r.width>10 && r.height>10; }
+  function inView(el){ var r=el.getBoundingClientRect(); var vh=window.innerHeight||document.documentElement.clientHeight||99999; return r.top>=0 && r.bottom<=vh; }
   var comps=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
   var textLen=0; for(var i=0;i<comps.length;i++){ textLen+=((comps[i].innerText)||'').replace(/\\s+/g,'').length; }
   if(textLen===0) return {ok:false, error:'composer is empty (nothing to send)'};
   var btns=Array.prototype.slice.call(document.querySelectorAll('button, [role="button"]'));
-  var send=null, hasInterrupt=false;
-  for(var m=0;m<btns.length;m++){ var bal=btns[m].getAttribute('aria-label')||''; if(bal==='Send' && vis(btns[m]) && !send) send=btns[m]; if(bal==='Interrupt' && vis(btns[m]) && !hasInterrupt) hasInterrupt=true; }
-  if(hasInterrupt && !send) return {ok:false, error:'agent is running (only Interrupt available) — wait for it to finish'};
-  if(!send) return {ok:false, error:'no Send button found'};
-  if(send.scrollIntoView) try{ send.scrollIntoView(); }catch(e){}
-  send.click();
-  return {ok:true, clicked:'Send', textLenSent:textLen};
+  var addQ=null, send=null;
+  for(var m=0;m<btns.length;m++){ var b=btns[m]; var a=b.getAttribute('aria-label')||'';
+    if(!vis(b)) continue;
+    if(a==='Add to send queue' && !addQ) addQ=b;
+    else if(a==='Send' && !send) send=b; }
+  var target=null, action=null;
+  if(addQ){ target=addQ; action='queue'; }        // agent running -> queue it
+  else if(send){ target=send; action='send'; }    // agent idle   -> send now
+  if(!target) return {ok:false, error:'no submit button found (Send / Add to send queue)'};
+  var r=target.getBoundingClientRect();
+  var cx=Math.round(r.x+r.width/2), cy=Math.round(r.y+r.height/2);
+  // SAFETY: Bionic stacks Interrupt / Add-to-send-queue / Send at the SAME
+  // position. Verify the TOPMOST element at this point is a submit button we
+  // actually want; if it's "Interrupt", do NOT click (that would stop the
+  // agent) and report it instead. (elementFromPoint only works in-viewport,
+  // which is the normal case.)
+  var top=document.elementFromPoint(cx,cy); var n=top, tbtn=null;
+  while(n && n!==document.body){ if(n.tagName==='BUTTON'||(n.getAttribute&&n.getAttribute('role')==='button')){ tbtn=n; break; } n=n.parentElement; }
+  if(tbtn && (tbtn.getAttribute('aria-label')||'')==='Interrupt')
+    return {ok:false, error:'agent is running and no queue option is available — wait for it to finish'};
+  // Only scroll if the button is out of the viewport; otherwise click it where
+  // it already is (scrolling would move the layout and destabilize coordinates).
+  if(!inView(target)){ if(target.scrollIntoView){ try{ target.scrollIntoView({block:'center'}); }catch(e){} r=target.getBoundingClientRect(); cx=Math.round(r.x+r.width/2); cy=Math.round(r.y+r.height/2); } }
+  return {ok:true, action:action, x:cx, y:cy};
 })()
 `;
 }
@@ -374,16 +401,30 @@ async function cdpSendPrompt(text, opts = {}) {
     // 4. Insert the text via CDP Input.insertText (real typing), then let
     //    ProseMirror commit before we read back / send.
     await cdpCommand(ws, 'Input.insertText', { text }, CDP_TIMEOUT_MS);
-    await cdpSleep(300);
-    // 5. dryRun: read back + clear (net-zero). real: click Send.
+    await cdpSleep(500);
+    // 5. dryRun: read back + clear (net-zero). real: click the submit button.
     if (dryRun) {
       const clear = await cdpCommand(ws, 'Runtime.evaluate',
         { expression: cdpPromptReadbackClearExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
       return { ok: !!(clear && clear.ok), dryRun, target, switch: switchInfo, clear };
     }
-    const send = await cdpCommand(ws, 'Runtime.evaluate',
-      { expression: cdpPromptSendExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
-    return { ok: !!(send && send.ok), dryRun, target, switch: switchInfo, send };
+    // 6. Click the submit button with a REAL mouse event. The topmost button at
+    //    that slot is the correct one: "Add to send queue" while the agent runs
+    //    (queues the draft), "Send" when idle (sends it now). A real click hits
+    //    the topmost element, so we never send when we meant to queue (or vice
+    //    versa) even though both buttons occupy the same position.
+    const sub = await cdpCommand(ws, 'Runtime.evaluate',
+      { expression: cdpSubmitButtonExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    if (!(sub && sub.ok)) {
+      return { ok: false, dryRun, target, switch: switchInfo, send: sub || {},
+        error: (sub && sub.error) || 'could not locate the submit button' };
+    }
+    await cdpCommand(ws, 'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: sub.x, y: sub.y, button: 'left', clickCount: 1 }, CDP_TIMEOUT_MS);
+    await cdpCommand(ws, 'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: sub.x, y: sub.y, button: 'left', clickCount: 1 }, CDP_TIMEOUT_MS);
+    return { ok: true, dryRun, target, switch: switchInfo,
+      send: { ok: true, action: sub.action, queued: sub.action === 'queue' } };
   } catch (e) {
     return { ok: false, dryRun, target, error: 'CDP send failed: ' + (e.message || e) };
   }
@@ -395,5 +436,5 @@ export {
   cdpClickExpression, cdpEvaluate, cdpApprove, cdpCommand,
   cdpSwitchExpression, cdpActiveCheckExpression, cdpComposerCenterExpression,
   cdpClearComposerExpression,
-  cdpPromptReadbackClearExpression, cdpPromptSendExpression, cdpSendPrompt,
+  cdpPromptReadbackClearExpression, cdpSubmitButtonExpression, cdpSendPrompt,
 };

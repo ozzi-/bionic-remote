@@ -411,7 +411,16 @@ Page {
         onPromptResult: {
             page.sending = false
             if (ok) {
-                page.sendStatus = qsTr("Sent to Bionic.")
+                // A queued prompt (agent already running) is added to Bionic's
+                // send queue; a sent prompt starts a new turn right away. The
+                // bridge reports which via cdp.send.queued.
+                var queued = false
+                try {
+                    var d = JSON.parse(json)
+                    queued = !!(d && d.cdp && d.cdp.send && d.cdp.send.queued)
+                } catch (e) { queued = false }
+                page.sendStatus = queued ? qsTr("Queued — Bionic is busy, this runs next.")
+                                        : qsTr("Sent to Bionic.")
                 page.refresh()
             } else {
                 page.sendStatus = error !== "" ? error : qsTr("Failed to send")
