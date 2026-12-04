@@ -7,10 +7,130 @@
 // Pure module, no side effects, so it can be unit-tested against a mock
 // Chromium without starting the bridge server.
 
+import fs from 'node:fs';
+
 const CDP_HOST = process.env.CDP_HOST || '127.0.0.1';
-const CDP_PORT = Number(process.env.CDP_PORT || 9222);
+// An explicitly configured CDP_PORT is authoritative (no auto-discovery).
+const CDP_PORT_ENV = process.env.CDP_PORT;
+const CDP_PORT = Number(CDP_PORT_ENV || 9222);
 const CDP_TIMEOUT_MS = Number(process.env.CDP_TIMEOUT_MS || 8000);
+// Per-probe timeout for resolving the CDP endpoint (kept short so a wedged
+// CDP returns a fast, clear error instead of hanging the whole request).
+const CDP_PROBE_MS = Number(process.env.CDP_PROBE_MS || 2500);
+// How long a successfully discovered CDP port is cached. Negative results
+// are retried on every request (Bionic may have just started).
+const CDP_CACHE_MS = Number(process.env.CDP_DISCOVERY_CACHE_MS || 30000);
 const CDP_MAX_BODY = 1e6;
+
+// fetch() with a hard timeout. Node's fetch has a ~300 s default, and a
+// black-holed CDP port (TCP accepts, never answers — e.g. an orphaned
+// VirtualBox NAT socket) would hang every /prompt and /approve request.
+function fetchWithTimeout(url, ms) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  return fetch(url, { signal: ac.signal }).finally(() => clearTimeout(t));
+}
+
+// TCP ports that a process named *bionic*/*lmstudio* is listening on on a
+// loopback-reachable interface. Used ONLY when the configured/default CDP
+// port does not answer, so a CDP server bound to a different port (or a
+// random port) is still found. Best-effort; never throws.
+function bionicListeningPorts() {
+  try {
+    // 1) Collect LISTEN (state 0A) sockets on v4 loopback / all-interfaces.
+    const inoToPort = new Map();
+    for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      let txt = '';
+      try { txt = fs.readFileSync(f, 'utf8'); } catch { continue; }
+      for (const line of txt.split('\n').slice(1)) {
+        const c = line.trim().split(/\s+/);
+        if (c.length < 10 || c[3] !== '0A') continue;
+        const ip = c[1].split(':')[0];
+        // v4: 127.0.0.1 = 0100007F, 0.0.0.0 = 00000000 (hex, little-endian)
+        // v6: :: = 32 zeros, ::1 = 28 zeros + 01 (as rendered by /proc)
+        const ok = ip === '0100007F' || ip === '00000000'
+          || ip === '0'.repeat(32) || ip === '0'.repeat(28) + '0100';
+        if (!ok) continue;
+        const port = Number.parseInt(c[1].split(':')[1], 16);
+        if (port > 0) inoToPort.set(c[9], port);
+      }
+    }
+    if (inoToPort.size === 0) return [];
+    // 2) Map socket inodes to owning PIDs.
+    const pidInodes = new Map();
+    let entries = [];
+    try { entries = fs.readdirSync('/proc'); } catch { return []; }
+    for (const pid of entries) {
+      if (!/^\d+$/.test(pid)) continue;
+      let fds = [];
+      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      for (const fd of fds) {
+        let link = '';
+        try { link = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
+        const m = link.match(/^socket:\[(\d+)\]$/);
+        if (!m || !inoToPort.has(m[1])) continue;
+        if (!pidInodes.has(pid)) pidInodes.set(pid, new Set());
+        pidInodes.get(pid).add(m[1]);
+      }
+    }
+    // 3) Keep only Bionic's own listeners.
+    const ports = new Set();
+    for (const [pid, inodes] of pidInodes) {
+      let name = '';
+      try { name = fs.readFileSync(`/proc/${pid}/comm`, 'utf8'); } catch { continue; }
+      let cmdline = '';
+      try { cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { /* ok */ }
+      if (!/bionic|lmstudio/i.test(name + ' ' + cmdline)) continue;
+      for (const i of inodes) ports.add(inoToPort.get(i));
+    }
+    return [...ports];
+  } catch {
+    return [];
+  }
+}
+
+let _cdpCache = { port: 0, at: 0 };
+
+// Try one port: GET /json (or /json/list) with a timeout. Resolves to the
+// target list, or null if this port is not a CDP endpoint.
+async function probeCdpPort(port) {
+  for (const p of ['/json', '/json/list']) {
+    try {
+      const r = await fetchWithTimeout(`http://${CDP_HOST}:${port}${p}`, CDP_PROBE_MS);
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        if (Array.isArray(j)) return j;
+      }
+      try { await r.body.cancel(); } catch { /* ignore */ }
+    } catch { /* not this port / not this path */ }
+  }
+  return null;
+}
+
+async function cdpListTargets() {
+  const now = Date.now();
+  const envPinned = !!CDP_PORT_ENV;
+  // Fast path: a recent successful discovery (and the port is still live).
+  if (!envPinned && _cdpCache.port
+      && (now - _cdpCache.at) < CDP_CACHE_MS) {
+    const hit = await probeCdpPort(_cdpCache.port);
+    if (hit) { _cdpCache.at = now; return hit; }
+  }
+  const candidates = [CDP_PORT];
+  if (!envPinned) {
+    for (const p of bionicListeningPorts())
+      if (!candidates.includes(p)) candidates.push(p);
+  }
+  let last = null;
+  for (const port of candidates) {
+    const hit = await probeCdpPort(port);
+    if (hit) { _cdpCache = { port, at: Date.now() }; return hit; }
+    last = `port ${port} unreachable`;
+  }
+  _cdpCache = { port: 0, at: 0 }; // force re-discovery on the next request
+  throw new Error('no live CDP endpoint (tried ' + candidates.join(', ') +
+    (last ? '; ' + last : '') + ')');
+}
 
 function readBody(req, limit = CDP_MAX_BODY) {
   return new Promise((resolve, reject) => {
@@ -24,19 +144,6 @@ function readBody(req, limit = CDP_MAX_BODY) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
-}
-
-async function cdpListTargets() {
-  for (const p of ['/json', '/json/list']) {
-    try {
-      const r = await fetch(`http://${CDP_HOST}:${CDP_PORT}${p}`);
-      if (r.ok) {
-        const j = await r.json();
-        if (Array.isArray(j)) return j;
-      }
-    } catch { /* try the next endpoint */ }
-  }
-  throw new Error(`CDP not reachable at ${CDP_HOST}:${CDP_PORT}`);
 }
 
 // Choose the page most likely to be the Bionic desktop app. Scores by
@@ -138,8 +245,8 @@ async function cdpApprove(label) {
   try {
     targets = await cdpListTargets();
   } catch (e) {
-    return { ok: false, error: 'CDP not reachable at ' + CDP_HOST + ':' + CDP_PORT +
-      ' — is Bionic running with --remote-debugging-port=' + CDP_PORT + '? (' + (e.message || e) + ')' };
+    return { ok: false, error: 'Bionic CDP unreachable (' + (e.message || e) + '). ' +
+      'Restart Bionic with a free --remote-debugging-port and keep it open.' };
   }
   const page = pickBionicPage(targets);
   if (!page) {
@@ -349,8 +456,8 @@ async function cdpSendPrompt(text, opts = {}) {
   try {
     targets = await cdpListTargets();
   } catch (e) {
-    return { ok: false, dryRun, error: 'CDP not reachable at ' + CDP_HOST + ':' + CDP_PORT +
-      ' — is Bionic running with --remote-debugging-port=' + CDP_PORT + '? (' + (e.message || e) + ')' };
+    return { ok: false, dryRun, error: 'Bionic CDP unreachable (' + (e.message || e) + '). ' +
+      'Restart Bionic with a free --remote-debugging-port and keep it open.' };
   }
   const page = pickBionicPage(targets);
   if (!page) {
@@ -487,7 +594,7 @@ async function cdpApproveFreeForm(label, instruction) {
   try {
     targets = await cdpListTargets();
   } catch (e) {
-    return { ok:false, error:'CDP not reachable at '+CDP_HOST+':'+CDP_PORT+' — is Bionic running with --remote-debugging-port='+CDP_PORT+'? ('+(e.message||e)+')' };
+    return { ok:false, error:'Bionic CDP unreachable ('+(e.message||e)+'). Restart Bionic with a free --remote-debugging-port and keep it open.' };
   }
   const page = pickBionicPage(targets);
   if (!page) {

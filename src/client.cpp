@@ -10,6 +10,17 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QTimer>
+
+// Request timeouts. Qt 5.6 has NO QNetworkRequest::setTimeout and
+// QNetworkAccessManager has no default timeout: if the bridge accepts a
+// connection but never answers (e.g. its CDP call is wedged), the UI would
+// sit in "Sending…" / spinner forever. These bounds guarantee the user always
+// gets a result — success, or a clear "timed out" error.
+// POSTs are generous on purpose: the bridge drives Bionic's UI over CDP
+// (session switch + typing + submit), which legitimately takes seconds.
+static const int BRC_GET_TIMEOUT_MS = 25 * 1000;
+static const int BRC_POST_TIMEOUT_MS = 90 * 1000;
 
 Client::Client(QObject *parent)
     : QObject(parent)
@@ -156,8 +167,23 @@ void Client::doFetch(Endpoint endpoint, const QString &path)
     request.setRawHeader("Authorization", ("Bearer " + m_token).toUtf8());
 
     QNetworkReply *reply = m_manager->get(request);
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, endpoint, reply]() {
+
+    // Bounded wait: abort the reply if the bridge does not answer in time so
+    // the finished handler below ALWAYS emits a result (see onPromptResult —
+    // the UI clears "Sending…" on any result, ok or error).
+    const int timeoutMs = BRC_GET_TIMEOUT_MS;
+    QTimer *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, this, [reply]() {
+        if (reply && reply->isRunning())
+            reply->abort();
+    });
+
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, endpoint, reply, timer, timeoutMs]() {
+        timer->stop();
+        timer->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool timedOut = (reply->error() == QNetworkReply::OperationCanceledError);
         const bool ok = reply->error() == QNetworkReply::NoError
                         && status >= 200 && status < 300;
         const QByteArray body = reply->readAll();
@@ -165,6 +191,9 @@ void Client::doFetch(Endpoint endpoint, const QString &path)
         QString error;
         if (!ok) {
             error = extractError(body);
+            if (error.isEmpty() && timedOut)
+                error = tr("Timed out after %1 s — the bridge is not answering. Check that it is running and can reach Bionic (its CDP port must be free).")
+                          .arg(timeoutMs / 1000);
             if (error.isEmpty())
                 error = reply->errorString();
             if (error.isEmpty())
@@ -174,12 +203,13 @@ void Client::doFetch(Endpoint endpoint, const QString &path)
         // NOTE: deliberately do NOT log the response body — it contains
         // session names / transcript content. (Error text is extracted and
         // shown to the UI separately.)
-        qInfo().noquote() << QStringLiteral("[BRC] done %1 status=%2 err=%3")
+        qInfo().noquote() << QStringLiteral("[BRC] done %1 status=%2 err=%3 timedOut=%4")
                           .arg(endpoint).arg(status)
-                          .arg(reply->errorString());
+                          .arg(reply->errorString()).arg(timedOut);
         reply->deleteLater();
         emitResult(endpoint, ok, QString::fromUtf8(body), error);
     });
+    timer->start(timeoutMs);
 }
 
 void Client::doPost(Endpoint endpoint, const QString &path, const QByteArray &body)
@@ -196,24 +226,43 @@ void Client::doPost(Endpoint endpoint, const QString &path, const QByteArray &bo
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 
     QNetworkReply *reply = m_manager->post(request, body);
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, endpoint, reply]() {
+
+    // Bounded wait (see doFetch): a wedged bridge must never leave the UI in
+    // "Sending…" forever.
+    const int timeoutMs = BRC_POST_TIMEOUT_MS;
+    QTimer *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, this, [reply]() {
+        if (reply && reply->isRunning())
+            reply->abort();
+    });
+
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, endpoint, reply, timer, timeoutMs]() {
+        timer->stop();
+        timer->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool timedOut = (reply->error() == QNetworkReply::OperationCanceledError);
         const bool ok = reply->error() == QNetworkReply::NoError
                         && status >= 200 && status < 300;
         const QByteArray respBody = reply->readAll();
         QString error;
         if (!ok) {
             error = extractError(respBody);
+            if (error.isEmpty() && timedOut)
+                error = tr("Timed out after %1 s — the bridge is not answering. Check that it is running and can reach Bionic (its CDP port must be free).")
+                          .arg(timeoutMs / 1000);
             if (error.isEmpty())
                 error = reply->errorString();
             if (error.isEmpty())
                 error = tr("HTTP %1").arg(status);
         }
-        qInfo().noquote() << QStringLiteral("[BRC] done %1 status=%2 err=%3")
-                          .arg(endpoint).arg(status).arg(reply->errorString());
+        qInfo().noquote() << QStringLiteral("[BRC] done %1 status=%2 err=%3 timedOut=%4")
+                          .arg(endpoint).arg(status)
+                          .arg(reply->errorString()).arg(timedOut);
         reply->deleteLater();
         emitResult(endpoint, ok, QString::fromUtf8(respBody), error);
     });
+    timer->start(timeoutMs);
 }
 
 QString Client::extractError(const QByteArray &body)

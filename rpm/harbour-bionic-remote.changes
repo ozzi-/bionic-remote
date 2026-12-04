@@ -1,3 +1,27 @@
+* Fri Dec 04 2026 ozzi- <oz@oz-web.com> 0.1.0-29
+- Fix "Sending… forever" when sending a prompt from the phone. Root cause:
+  Bionic's CDP endpoint black-holed (TCP accepted, never answered) and
+  NEITHER the bridge NOR the phone had any request timeout, so the request
+  hung indefinitely and the UI never cleared:
+  * bridge/cdp.mjs: the initial CDP /json fetch now has a hard timeout
+    (previously Node's ~300 s default). A wedged CDP returns a fast, clear
+    error instead of hanging /prompt and /approve.
+  * bridge/cdp.mjs: CDP endpoint auto-discovery — if the default 9222 (or
+    a set CDP_PORT) does not answer, the bridge probes the ports the Bionic
+    process is actually listening on (via /proc) and uses the first one that
+    speaks CDP; the result is cached briefly. An explicit CDP_PORT still
+    wins (no discovery).
+  * src/client.cpp: the phone now enforces a bounded request timeout
+    (GET 25 s / POST 90 s) with a QTimer abort, because Qt 5.6's
+    QNetworkAccessManager has no default timeout. Every request now ALWAYS
+    resolves: a clear "Timed out … bridge is not answering" error instead
+    of an eternal spinner, and the composer keeps the text for retry.
+  Operator note: an orphaned VirtualBox NAT socket held 127.0.0.1:9222
+  (VBoxSVC kept it after its VM went away), so Bionic's DevTools server
+  could not bind 9222 and CDP was dead. The orphan was cleared; after a
+  Bionic restart with --remote-debugging-port, CDP binds again — and the
+  new discovery tolerates a different CDP port either way.
+
 * Fri Dec 04 2026 ozzi- <oz@oz-web.com> 0.1.0-28
 - When you open a chat, the newest (latest) message now shows from its TOP
   (first line at the top of the screen) instead of pinned to the very bottom, so
