@@ -133,9 +133,23 @@ Page {
         return maxScroll <= 1 || list.contentY >= maxScroll - 1
     }
 
-    // firstLoad: scroll to the bottom (latest message) on the first render.
-    // After that, only keep following if the user was already at the bottom.
+    // firstLoad: on the FIRST open, put the newest message's first line at the
+    // TOP of the viewport (so a long latest reply reads from its start, not
+    // just its tail). After that, only keep following the bottom if the user
+    // was already there.
     property bool firstLoad: true
+    // True while the pending scroll should top-align the newest message (set on
+    // the first open; cleared on each later follow refresh). Drives the timer
+    // below.
+    property bool pendingTopAlignLast: false
+    // Rendered height of the LAST delegate (the newest message), reported by
+    // the delegate via onHeightChanged (see delegate below). itemAt() is NOT
+    // usable for this on this stack: it returns null until the dynamic-height
+    // items have fully laid out, so we track the height directly instead.
+    property int lastItemHeight: 0
+    // Bounded retry counter for the top-align measure (layout may need a few
+    // event-loop passes; see topAlignMeasureTimer).
+    property int __taTries: 0
 
     // lastEntriesSig: a signature of the last transcript we rendered. A poll
     // that returns an IDENTICAL transcript is a no-op and must NOT re-clear /
@@ -143,18 +157,69 @@ Page {
     // the view "jump up and down" while open). Only a real change re-renders.
     property string lastEntriesSig: ""
 
-    // Delayed bottom-scroll: calling positionViewAtEnd() right after
-    // populating the model is unreliable — the 29 dynamic-height items aren't
-    // laid out yet (contentHeight is still stale/estimated), so the view lands
-    // at the TOP. Qt.callLater fires BEFORE the layout pass, so it has the same
-    // problem. A short single-shot Timer fires on a later event-loop pass, by
-    // which time the ListView has real item heights and the pin sticks.
+    // Delayed scroll: calling positionViewAtEnd()/positionViewAt() right after
+    // populating the model is unreliable — the dynamic-height items aren't laid
+    // out yet (contentHeight is still stale/estimated), so the view lands at the
+    // TOP. Qt.callLater fires BEFORE the layout pass, so it has the same problem.
+    // A short single-shot Timer fires on a later event-loop pass, by which time
+    // the ListView has real item heights and the position sticks.
     Timer {
         id: scrollBottomTimer
         interval: 250
         repeat: false
         triggeredOnStart: false
-        onTriggered: list.positionViewAtEnd()
+        onTriggered: {
+            // First open: top-align the NEWEST message (see scrollToNewestTop)
+            // so the user reads a long latest reply from its start. Later
+            // refreshes: keep the previous "pin to the very bottom" follow
+            // behaviour (only reached when the user was already at the bottom,
+            // per the refresh handler).
+            if (page.pendingTopAlignLast && entryModel.count > 0)
+                page.scrollToNewestTop()
+            else
+                list.positionViewAtEnd()
+        }
+    }
+
+    // NOTE: this SilicaListView (Qt 5.6/Silica build) exposes positionViewAtEnd()
+    // and a writable contentY, but NOT positionViewAt(index) ("is not a
+    // function") and NOT firstVisibleIndex. itemAt() is ALSO unreliable for the
+    // LAST item: it returns null until the dynamic-height delegates have laid
+    // out, so measuring it there fails on a tall newest message (verified:
+    // measuredH=0 on a 120-line reply). Instead the delegate reports its own
+    // rendered height to page.lastItemHeight (see the delegate below,
+    // onHeightChanged), and we top-align from THAT. contentHeight -
+    // lastItemHeight == the height of all the OTHER items == the top of the
+    // last item, so it is correct as soon as lastItemHeight is non-zero (even
+    // mid-layout of the last item). We retry a few times (bounded) until the
+    // last delegate has a height, so a long reply top-aligns from its start.
+    Timer {
+        id: topAlignMeasureTimer
+        interval: 80
+        repeat: false
+        triggeredOnStart: false
+        onTriggered: page.topAlignLastToViewportTop()
+    }
+
+    function scrollToNewestTop() {
+        page.__taTries = 0
+        list.positionViewAtEnd()   // ensure the last item is instantiated
+        topAlignMeasureTimer.restart()
+    }
+
+    // Put the newest (last) delegate's TOP at the viewport top. Uses the
+    // delegate-reported page.lastItemHeight (see above), not itemAt().
+    function topAlignLastToViewportTop() {
+        var h = page.lastItemHeight
+        if (h > 0) {
+            list.contentY = Math.max(0, list.contentHeight - h)
+        } else if (page.__taTries < 40) {
+            // Layout not ready yet (last delegate still has no height). Keep the
+            // last item in view and retry on a later event-loop pass.
+            page.__taTries++
+            list.positionViewAtEnd()
+            topAlignMeasureTimer.restart()
+        }
     }
 
     function showCopied(msg) {
@@ -457,8 +522,13 @@ Page {
                 }
                 page.lastEntriesSig = sig
                 var first = page.firstLoad; page.firstLoad = false
-                if (first || wasAtBottom)
+                if (first || wasAtBottom) {
+                    // First open → top-align the newest message. Later refreshes
+                    // (only when the user was already at the bottom) → pin to
+                    // the very bottom to follow the live tail.
+                    page.pendingTopAlignLast = first
                     scrollBottomTimer.restart()
+                }
             }
         }
 
@@ -592,6 +662,18 @@ Page {
                         : lineItem.implicitHeight + 10)
 
             property real mside: 14
+
+            // Report this delegate's rendered height to the page while it is the
+            // LAST delegate (the newest message), so the first-open scroll can
+            // top-align it. itemAt() is unreliable here (returns null until the
+            // dynamic-height items have laid out); onHeightChanged fires as the
+            // text wraps/sets, so we catch the height the moment it settles.
+            function syncLastHeight() {
+                if (index === entryModel.count - 1)
+                    page.lastItemHeight = height
+            }
+            Component.onCompleted: syncLastHeight()
+            onHeightChanged: syncLastHeight()
 
             // ---------- user bubble (right) ----------
             // Mirrors the card's PROVEN layout exactly: background uses
