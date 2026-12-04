@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { readBody, cdpApprove, cdpSendPrompt } from './cdp.mjs';
+import { readBody, cdpApprove, cdpApproveFreeForm, cdpSendPrompt } from './cdp.mjs';
 
 const PORT = Number(process.env.BRIDGE_PORT || 8443);
 const BIND_ADDR = process.env.BRIDGE_BIND || '0.0.0.0';
@@ -408,7 +408,13 @@ function normalizeEntry(entry, answeredRequests, db = null, ctx = null) {
       || entry.description?.localizableMessage?.partValues
       || (entry.steps || [])[0]?.question?.partValues
       || null;
-    const choices = (entry.steps || []).flatMap((s) => (s?.choices || []).map((c) => ({ value: c.value, label: renderLoc(c.label) || String(c.value) })));
+    const choices = (entry.steps || []).flatMap((s) => (s?.choices || []).map((c) => ({
+      value: c.value,
+      label: renderLoc(c.label) || String(c.value),
+      freeForm: (c.freeForm && c.freeForm.placeholder)
+        ? { placeholder: renderLoc(c.freeForm.placeholder) || '' }
+        : null,
+    })));
     return {
       kind: 'approval',
       title: renderLoc(entry.title) || (entry.source?.toolId || 'Approval request'),
@@ -710,8 +716,11 @@ const server = http.createServer(async (req, res) => {
 
       const raw = await readBody(req);
       let choice = null;
+      let text = null;
       try {
-        choice = JSON.parse(raw || '{}').choice;
+        const body = JSON.parse(raw || '{}');
+        choice = body.choice;
+        if (typeof body.text === 'string') text = body.text.trim();
       } catch { return sendJson(res, 400, { error: 'invalid JSON body' }); }
       if (!choice || typeof choice !== 'string') {
         return sendJson(res, 400, { error: 'missing or invalid "choice" (string required)' });
@@ -733,8 +742,16 @@ const server = http.createServer(async (req, res) => {
             available: choices.map((c) => ({ value: c.value, label: c.label })),
           });
         }
-        const cdp = await cdpApprove(chosen.label || choice);
-        return sendJson(res, 200, { ok: !!cdp.ok, choice, label: chosen.label, cdp });
+        let cdp;
+        if (chosen.freeForm) {
+          if (!text) {
+            return sendJson(res, 400, { error: 'this choice needs a short instruction ("text") telling the agent what to do instead' });
+          }
+          cdp = await cdpApproveFreeForm(chosen.label || choice, text);
+        } else {
+          cdp = await cdpApprove(chosen.label || choice);
+        }
+        return sendJson(res, 200, { ok: !!cdp.ok, choice, label: chosen.label, freeForm: !!chosen.freeForm, cdp });
       } finally { db.close(); }
     }
 

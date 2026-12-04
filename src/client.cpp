@@ -102,9 +102,11 @@ void Client::testConnection()
     doFetch(Health, QStringLiteral("/v1/health"));
 }
 
-void Client::approveChoice(const QString &projectId, const QString &sessionId, const QString &choice)
+void Client::approveChoice(const QString &projectId, const QString &sessionId, const QString &choice, const QString &text)
 {
-    const QJsonObject payload{{ QStringLiteral("choice"), choice }};
+    QJsonObject payload{{ QStringLiteral("choice"), choice }};
+    if (!text.trimmed().isEmpty())
+        payload.insert(QStringLiteral("text"), text.trimmed());
     const QByteArray body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     doPost(Approve, QStringLiteral("/v1/projects/") + projectId
              + QStringLiteral("/sessions/") + sessionId

@@ -408,6 +408,129 @@ async function cdpSendPrompt(text, opts = {}) {
   }
 }
 
+// ── Free-form approve ("No, tell the agent to do something else") ─────────
+// Bionic's `deny` choice carries a `freeForm: {placeholder}` and renders a
+// rich-text (ProseMirror/TipTap) instruction editor + a Submit button, instead
+// of a bare confirm. To drive it we: activate the choice, focus the editor with
+// a REAL mouse click (programmatic .focus() does not register in TipTap), type
+// the instruction with Input.insertText, then click Submit. We locate the
+// editor as "a contenteditable that is NOT the main composer (aria-label
+// 'Message draft')", preferring one whose aria/placeholder mentions the
+// instruction — robust to Bionic's exact markup.
+
+// Find the free-form instruction editor and return its center for focusing.
+function cdpFreeFormEditorExpression() {
+  return `
+(function(){
+  function vis(el){ var r=el.getBoundingClientRect(); return r.width>20 && r.height>10; }
+  function lc(s){ return (s||'').toLowerCase(); }
+  var eds=Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"]'));
+  var cands=[];
+  for(var i=0;i<eds.length;i++){
+    var e=eds[i];
+    var aria=lc(e.getAttribute('aria-label')||'');
+    var ph=lc(e.getAttribute('placeholder')||e.getAttribute('data-placeholder')||'');
+    if(aria.indexOf('message draft')===0) continue; // skip the main composer
+    if(!vis(e)) continue;
+    var score=0;
+    if(aria.indexOf('instead')>=0||ph.indexOf('instead')>=0) score+=100;
+    if(aria.indexOf('tell the agent')>=0||ph.indexOf('tell the agent')>=0) score+=100;
+    cands.push({e:e, aria:e.getAttribute('aria-label')||'', ph:e.getAttribute('placeholder')||'', score:score, isInput:false});
+  }
+  var its=Array.prototype.slice.call(document.querySelectorAll('input,textarea'));
+  for(var j=0;j<its.length;j++){
+    var t=its[j]; var tp=lc(t.getAttribute('placeholder')||'');
+    if(tp.indexOf('instead')<0 && tp.indexOf('tell the agent')<0) continue;
+    if(!vis(t)) continue;
+    cands.push({e:t, aria:'', ph:t.getAttribute('placeholder')||'', score:100, isInput:true});
+  }
+  if(cands.length===0) return {ok:false, error:'no free-form instruction editor found'};
+  cands.sort(function(a,b){ return b.score-a.score; });
+  var pick=cands[0];
+  if(pick.e.scrollIntoView) try{ pick.e.scrollIntoView({block:'center'}); }catch(x){}
+  var r=pick.e.getBoundingClientRect();
+  return {ok:true, x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2), aria:pick.aria, ph:pick.ph, isInput:pick.isInput, candidates:cands.length};
+})()
+`;
+}
+
+// Click the Submit button that confirms the typed instruction (fallback: Send).
+function cdpFreeFormSubmitExpression() {
+  return `
+(function(){
+  function vis(el){ var r=el.getBoundingClientRect(); return r.width>10 && r.height>10; }
+  function isDisabled(el){ return el.disabled===true || el.getAttribute('disabled')!==null || el.getAttribute('aria-disabled')==='true'; }
+  function lc(s){ return (s||'').toLowerCase().trim(); }
+  var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role="button"]'));
+  var submit=null, send=null;
+  for(var i=0;i<btns.length;i++){
+    var b=btns[i];
+    var a=lc(b.getAttribute('aria-label')||'');
+    var t=lc(b.textContent||'');
+    if(!vis(b) || isDisabled(b)) continue;
+    if(a==='submit'||t==='submit'){ if(!submit) submit=b; }
+    else if(a==='send'||t==='send'){ if(!send) send=b; }
+  }
+  var target=submit||send;
+  if(!target) return {ok:false, error:'no Submit/Send button found to confirm the instruction'};
+  if(target.scrollIntoView) try{ target.scrollIntoView(); }catch(x){}
+  target.click();
+  var lbl=((target.getAttribute('aria-label')||target.textContent)||'').slice(0,40);
+  return {ok:true, clicked:lbl, used:(target===submit)?'submit':'send'};
+})()
+`;
+}
+
+// Drive the "No, tell the agent to do something else" flow end-to-end.
+async function cdpApproveFreeForm(label, instruction) {
+  let targets;
+  try {
+    targets = await cdpListTargets();
+  } catch (e) {
+    return { ok:false, error:'CDP not reachable at '+CDP_HOST+':'+CDP_PORT+' — is Bionic running with --remote-debugging-port='+CDP_PORT+'? ('+(e.message||e)+')' };
+  }
+  const page = pickBionicPage(targets);
+  if (!page) {
+    return { ok:false, error:'No Bionic page found — open the session with the pending approval in the desktop app' };
+  }
+  const target = { title: page.title, url: page.url };
+  const ws = page.webSocketDebuggerUrl;
+  try {
+    // 1. Activate/reveal the free-form choice (click its label). Best-effort —
+    //    the editor may already be visible; if the label is a plain header this
+    //    is a harmless no-op and we still find the editor in step 2.
+    let activated = null;
+    try {
+      activated = await cdpCommand(ws, 'Runtime.evaluate',
+        { expression: cdpClickExpression(label), returnByValue: true }, CDP_TIMEOUT_MS);
+    } catch (e) { activated = { ok:false, note:'activate click failed (label may be a header; continuing)' }; }
+    await cdpSleep(500);
+
+    // 2. Locate the free-form instruction editor.
+    const find = await cdpCommand(ws, 'Runtime.evaluate',
+      { expression: cdpFreeFormEditorExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    if (!(find && find.ok)) {
+      return { ok:false, target, activated, find, error:(find&&find.error)||'could not find the free-form instruction editor' };
+    }
+
+    // 3. Focus with a REAL mouse click, then insert the instruction as real typing.
+    await cdpCommand(ws, 'Input.dispatchMouseEvent',
+      { type:'mousePressed', x:find.x, y:find.y, button:'left', clickCount:1 }, CDP_TIMEOUT_MS);
+    await cdpCommand(ws, 'Input.dispatchMouseEvent',
+      { type:'mouseReleased', x:find.x, y:find.y, button:'left', clickCount:1 }, CDP_TIMEOUT_MS);
+    await cdpSleep(150);
+    await cdpCommand(ws, 'Input.insertText', { text: instruction }, CDP_TIMEOUT_MS);
+    await cdpSleep(400);
+
+    // 4. Confirm by clicking Submit (fallback: Send).
+    const submit = await cdpCommand(ws, 'Runtime.evaluate',
+      { expression: cdpFreeFormSubmitExpression(), returnByValue: true }, CDP_TIMEOUT_MS);
+    return { ok: !!(submit && submit.ok), target, activated, editor: find, submit: submit||{}, instructionLen: (instruction||'').length };
+  } catch (e) {
+    return { ok:false, target, error:'free-form approve failed: '+(e.message||e) };
+  }
+}
+
 export {
   CDP_HOST, CDP_PORT, CDP_TIMEOUT_MS,
   readBody, cdpListTargets, pickBionicPage,
@@ -415,4 +538,5 @@ export {
   cdpSwitchExpression, cdpActiveCheckExpression, cdpComposerCenterExpression,
   cdpClearComposerExpression,
   cdpPromptReadbackClearExpression, cdpPromptSendExpression, cdpSendPrompt,
+  cdpFreeFormEditorExpression, cdpFreeFormSubmitExpression, cdpApproveFreeForm,
 };

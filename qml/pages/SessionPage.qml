@@ -71,6 +71,34 @@ Page {
     // math on it collapses — use this fixed constant instead.
     readonly property int buttonRowH: 136
 
+    // Free-form ("No, tell the agent to do something else") choice block:
+    // label + instruction input + Submit. Fixed, deterministic sub-heights so
+    // the card's total height and the per-choice offsets are stable regardless
+    // of label wrapping.
+    readonly property int ffLabelH: 44
+    readonly property int ffInputH: 128
+    readonly property int ffSubmitH: 56
+    readonly property int ffGap: 10
+    readonly property int ffBlockH: ffLabelH + ffGap + ffInputH + ffGap + ffSubmitH
+
+    // Per-choice block height + running offset + total, used to lay out a mix
+    // of button choices and free-form choices in the approval card.
+    function choiceH(i) {
+        return (i < choiceModel.count && choiceModel.get(i).freeForm) ? page.ffBlockH : page.buttonRowH
+    }
+    function choiceOffset(i) {
+        var s = 0
+        for (var k = 0; k < i; k++)
+            s += page.choiceH(k)
+        return s
+    }
+    function choicesTotal() {
+        var s = 0
+        for (var k = 0; k < choiceModel.count; k++)
+            s += page.choiceH(k)
+        return s
+    }
+
     // ---------------- user font scale ----------------
     // Settings → Font size (persisted by Client in QSettings, default 1.0,
     // clamped 0.5–2.0). All chat text sizes derive from the Theme sizes ×
@@ -306,6 +334,17 @@ Page {
         client.approveChoice(page.projectId, page.sessionId, choice)
     }
 
+    // Free-form choice ("No, tell the agent to do something else"): send the
+    // typed instruction so the bridge can drive Bionic's instruction editor +
+    // Submit over CDP.
+    function sendApprovalFreeForm(choice, text) {
+        if (page.approvalSending || choice === "" || text.trim() === "")
+            return
+        page.approvalSending = true
+        page.approvalStatus = qsTr("Sending to Bionic…")
+        client.approveChoice(page.projectId, page.sessionId, choice, text)
+    }
+
     // Send a prompt to the agent (M3b). Clears the composer, POSTs to the
     // bridge /prompt route (which drives Bionic's own composer over CDP), and
     // refreshes the transcript on success so the new turn shows up.
@@ -370,7 +409,9 @@ Page {
                 for (var ci = 0; ci < cs.length; ci++) {
                     var cv = cs[ci]
                     choiceModel.append({ "value": cv.value || "",
-                                         "label": cv.label || cv.value || "" })
+                                         "label": cv.label || cv.value || "",
+                                         "freeForm": (cv.freeForm ? true : false),
+                                         "placeholder": (cv.freeForm && cv.freeForm.placeholder) ? cv.freeForm.placeholder : "" })
                 }
             } else {
                 page.approvalTitle = ""
@@ -574,6 +615,10 @@ Page {
                     anchors { right: parent.right; top: parent.top; topMargin: 14; rightMargin: 14 }
                     width: 48
                     height: 48
+                    // Backdrop height = implicitHeight (Silica Button). Set it to
+                    // match the button so the highlight no longer overflows to the
+                    // ~122px default.
+                    implicitHeight: 48
                     text: ""
                     icon.source: "image://theme/icon-m-clipboard"
                     color: page.userTextColor
@@ -619,6 +664,8 @@ Page {
                     anchors { left: parent.left; top: parent.top; topMargin: 14; leftMargin: 14 }
                     width: 48
                     height: 48
+                    // See uCopyBtn: keep the backdrop at the button's own height.
+                    implicitHeight: 48
                     text: ""
                     icon.source: "image://theme/icon-m-clipboard"
                     color: page.fgColor
@@ -728,6 +775,10 @@ Page {
                             anchors { left: parent.left; verticalCenter: parent.verticalCenter }
                             width: 56
                             height: 56
+                            // Backdrop = implicitHeight; cap it to the button so it
+                            // no longer renders ~122px tall ("goes further than
+                            // needed", 0.1.0-18).
+                            implicitHeight: 56
                             text: ""
                             icon.source: "image://theme/icon-m-clipboard"
                             color: page.brandColor
@@ -739,6 +790,8 @@ Page {
                             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                             width: 200
                             height: 64
+                            // Backdrop = implicitHeight; cap to button height.
+                            implicitHeight: 64
                             text: card.cardExpanded ? qsTr("Collapse") : qsTr("Expand")
                             color: page.brandColor
                             onClicked: {
@@ -788,6 +841,8 @@ Page {
                         anchors.left: parent.left
                         width: 200
                         height: 64
+                        // Backdrop = implicitHeight; cap to button height.
+                        implicitHeight: 64
                         text: qsTr("Collapse")
                         color: page.brandColor
                         onClicked: {
@@ -821,10 +876,9 @@ Page {
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
 
                 property int apPad: 12
-                readonly property int rowCount: choiceModel.count
                 implicitHeight: apTitle.implicitHeight + 6
                                + (apDesc.visible ? apDesc.implicitHeight + 10 : 0)
-                               + (rowCount > 0 ? rowCount * apCol.rowH : 0)
+                               + (choiceModel.count > 0 ? page.choicesTotal() : 0)
                                + (apStatus.visible ? apStatus.implicitHeight + 10 : 0)
                                + apPad * 2
                 height: implicitHeight
@@ -844,7 +898,6 @@ Page {
                     id: apCol
                     anchors { left: parent.left; top: parent.top; leftMargin: parent.apPad; topMargin: parent.apPad }
                     width: parent.width - 2 * parent.apPad
-                    readonly property int rowH: page.buttonRowH
 
                     Label {
                         id: apTitle
@@ -870,20 +923,73 @@ Page {
                         id: apButtons
                         anchors { left: parent.left; top: (apDesc.visible ? apDesc.bottom : apTitle.bottom); topMargin: 10 }
                         width: parent.width
-                        height: choiceModel.count * apCol.rowH
+                        height: page.choicesTotal()
                         visible: choiceModel.count > 0
 
                         Repeater {
                             model: choiceModel
-                            delegate: Button {
+                            delegate: Item {
                                 width: parent.width
-                                // Do NOT set `height: Theme.controlHeight` — that
-                                // constant does not exist on this stack; leave the
-                                // button at its natural implicitHeight.
-                                anchors { left: parent.left; top: parent.top; topMargin: index * apCol.rowH }
-                                text: model.label
-                                enabled: !page.approvalSending
-                                onClicked: page.sendApproval(model.value)
+                                height: page.choiceH(index)
+                                anchors { left: parent.left; top: parent.top; topMargin: page.choiceOffset(index) }
+
+                                // Plain button choice (Allow / Allow once / …). Kept at
+                                // its natural height (do NOT fill the row) so the
+                                // backdrop stays the same compact height as before.
+                                Button {
+                                    visible: !model.freeForm
+                                    anchors { left: parent.left; right: parent.right; top: parent.top }
+                                    width: parent.width
+                                    text: model.label
+                                    enabled: !page.approvalSending
+                                    onClicked: page.sendApproval(model.value)
+                                }
+
+                                // Free-form choice: label + instruction input + Submit.
+                                Item {
+                                    visible: model.freeForm
+                                    anchors.fill: parent
+
+                                    Label {
+                                        id: ffLabel
+                                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                                        width: parent.width
+                                        height: page.ffLabelH
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: model.label
+                                        elide: Text.ElideRight
+                                        color: page.fgColor
+                                        font.pixelSize: page.fontMedium
+                                    }
+
+                                    TextArea {
+                                        id: ffInput
+                                        anchors { left: parent.left; right: parent.right }
+                                        top: page.ffLabelH + page.ffGap
+                                        width: parent.width
+                                        height: page.ffInputH
+                                        text: ""
+                                        placeholderText: (model.placeholder !== ""
+                                                           ? model.placeholder
+                                                           : qsTr("Tell the agent what to do instead…"))
+                                        color: page.fgColor
+                                        clip: true
+                                        font.pixelSize: page.fontMedium
+                                        wrapMode: TextEdit.Wrap
+                                    }
+
+                                    Button {
+                                        id: ffSubmit
+                                        anchors { right: parent.right }
+                                        top: page.ffLabelH + page.ffGap + page.ffInputH + page.ffGap
+                                        width: 160
+                                        implicitHeight: page.ffSubmitH
+                                        text: qsTr("Submit")
+                                        color: page.brandColor
+                                        enabled: !page.approvalSending && ffInput.text.trim().length > 0
+                                        onClicked: page.sendApprovalFreeForm(model.value, ffInput.text)
+                                    }
+                                }
                             }
                         }
                     }

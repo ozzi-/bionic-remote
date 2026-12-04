@@ -26,7 +26,11 @@ public:
     Q_INVOKABLE void fetchSessions(const QString &projectId);
     Q_INVOKABLE void fetchTranscript(const QString &projectId, const QString &sessionId, int limit);
     Q_INVOKABLE void testConnection();
-    Q_INVOKABLE void approveChoice(const QString &projectId, const QString &sessionId, const QString &choice);
+    // `text` is the free-form instruction for the "No, tell the agent to do
+    // something else" choice (empty for plain Allow/Deny). Defaulted so existing
+    // 3-arg call sites keep compiling.
+    Q_INVOKABLE void approveChoice(const QString &projectId, const QString &sessionId,
+                                   const QString &choice, const QString &text = QString());
 
     // Send a prompt to the agent (M3b). POSTs to the bridge's /prompt route,
     // which drives Bionic's own UI over CDP: switch the desktop to the (projectId,

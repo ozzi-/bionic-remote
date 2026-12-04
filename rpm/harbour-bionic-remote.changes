@@ -1,3 +1,27 @@
+* Fri Dec 04 2026 ozzi- <oz@oz-web.com> 0.1.0-26
+- Free-form approve: on the phone, the "No, tell the agent to do something
+  else" choice now shows a text input + Submit (mirrors the desktop dialog) so
+  you can deny the access AND tell the agent what to do instead. The bridge
+  drives Bionic's rich-text instruction editor over CDP: it clicks the choice
+  label (best-effort), locates the editor (a contenteditable that is NOT the
+  main composer, preferring one whose aria/placeholder mentions the
+  instruction), focuses it with a REAL mouse click (programmatic .focus() does
+  not register in TipTap/ProseMirror), types the instruction with
+  Input.insertText, then clicks Submit (fallback Send). bridge/cdp.mjs (new
+  cdpFreeFormEditorExpression / cdpFreeFormSubmitExpression /
+  cdpApproveFreeForm), bridge/bridge.mjs (choices now carry freeForm.
+  placeholder; /approve parses "text" and routes free-form choices),
+  src/client.{h,cpp} (approveChoice takes an optional instruction, sent as
+  "text"), qml/pages/SessionPage.qml (mixed button + free-form choice layout,
+  sendApprovalFreeForm).
+- Smaller button backdrops: the Copy / Expand / Collapse buttons on the
+  assistant cards (and the Copy buttons on the user/assistant bubbles) rendered
+  a highlight ~122px tall — much taller than the button — because Silica
+  Button sizes its backdrop to implicitHeight (default Theme.itemSizeExtraSmall),
+  not the explicit height. Setting implicitHeight to the button's own height
+  caps the backdrop so it no longer "goes further than needed".
+  qml/pages/SessionPage.qml (uCopyBtn, aCopyBtn, uCopy, expandBtn, collapseBtn).
+
 * Thu Dec 03 2026 ozzi- <oz@oz-web.com> 0.1.0-25
 - Fix sending from the phone (regression in 24). 24 switched the submit click
   from a synthetic .click() on the specific button element to a coordinate-based

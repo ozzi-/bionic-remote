@@ -65,6 +65,15 @@ as buttons; tapping one POSTs the choice *value* to the bridge
 its label and instructs Bionic (via CDP `Runtime.evaluate`) to click the button
 whose visible text matches that label. You'll see "Sent to Bionic." in the app.
 
+**Deny with instructions** — Bionic's `deny` choice is often labelled
+*“No, tell the agent to do something else”*. When a choice carries a
+`freeForm` hint, the app shows a text field + **Submit** for it instead of a
+plain button. Tapping Submit sends your instruction; the bridge focuses
+Bionic's instruction editor (a real mouse click, so TipTap/ProseMirror accepts
+it), types the text, and clicks **Submit** — so the agent is denied *and*
+told what to do instead. This needs the `cdp.mjs` on the PC that contains
+`cdpApproveFreeForm` (i.e. a recent bridge — see the copy step below).
+
 If Bionic isn't running with the debug port, the approve action returns an error
 (reading projects / sessions / transcripts still works — only approve/deny needs
 CDP).
@@ -83,8 +92,9 @@ Requirements: Node.js ≥ 22 (uses `node:sqlite`), nothing else.
 
 ```sh
 # a) place the bridge where the service will run
+#    (bridge.mjs imports cdp.mjs — copy BOTH, or the bridge won't start)
 mkdir -p ~/.local/share/bionic-remote
-cp bridge.mjs ~/.local/share/bionic-remote/     # from this repo's bridge/ dir
+cp bridge.mjs cdp.mjs ~/.local/share/bionic-remote/     # both files, from this repo's bridge/ dir
 
 # b) create the shared token (192-bit random)
 mkdir -p ~/.config/bionic-remote
