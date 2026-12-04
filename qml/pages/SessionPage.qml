@@ -83,8 +83,15 @@ Page {
 
     // Per-choice block height + running offset + total, used to lay out a mix
     // of button choices and free-form choices in the approval card.
+    // NULL-SAFE (regression 0.1.0-26): on this Qt 5.6/Silica stack
+    // `choiceModel.get(i)` can transiently return undefined while the model
+    // is being cleared/re-appended (a binding re-evaluates mid-mutation),
+    // so a bare `.freeForm` access throws "Cannot read property 'freeForm'
+    // of undefined" and aborts page load. Guard it and fall back to the
+    // button height; the binding re-resolves once the model settles.
     function choiceH(i) {
-        return (i < choiceModel.count && choiceModel.get(i).freeForm) ? page.ffBlockH : page.buttonRowH
+        var o = (i >= 0 && i < choiceModel.count) ? choiceModel.get(i) : null
+        return (o && o.freeForm) ? page.ffBlockH : page.buttonRowH
     }
     function choiceOffset(i) {
         var s = 0
@@ -950,9 +957,17 @@ Page {
                                     visible: model.freeForm
                                     anchors.fill: parent
 
+                                    // POSITIONING NOTE (regression 0.1.0-26): this block
+                                    // previously mixed `anchors { left/right/top }` with direct
+                                    // `top:`/`width:` on the same item. On this Qt 5.6/Silica
+                                    // stack that makes the anchored axis read-only, so the
+                                    // binding aborts pageStack.push() → "Could not load page".
+                                    // Keep these three children on ONE strategy: pure geometry
+                                    // (x/y/width/height), no anchors — always writable.
                                     Label {
                                         id: ffLabel
-                                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                                        x: 0
+                                        y: 0
                                         width: parent.width
                                         height: page.ffLabelH
                                         verticalAlignment: Text.AlignVCenter
@@ -964,8 +979,8 @@ Page {
 
                                     TextArea {
                                         id: ffInput
-                                        anchors { left: parent.left; right: parent.right }
-                                        top: page.ffLabelH + page.ffGap
+                                        x: 0
+                                        y: page.ffLabelH + page.ffGap
                                         width: parent.width
                                         height: page.ffInputH
                                         text: ""
@@ -980,10 +995,11 @@ Page {
 
                                     Button {
                                         id: ffSubmit
-                                        anchors { right: parent.right }
-                                        top: page.ffLabelH + page.ffGap + page.ffInputH + page.ffGap
+                                        x: parent.width - width
+                                        y: page.ffLabelH + page.ffGap + page.ffInputH + page.ffGap
                                         width: 160
                                         implicitHeight: page.ffSubmitH
+                                        height: page.ffSubmitH
                                         text: qsTr("Submit")
                                         color: page.brandColor
                                         enabled: !page.approvalSending && ffInput.text.trim().length > 0

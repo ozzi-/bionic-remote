@@ -1,3 +1,22 @@
+* Fri Dec 04 2026 ozzi- <oz@oz-web.com> 0.1.0-27
+- Fix "Could not load page" when opening a session (regression in 26). Opening
+  any chat/session showed the app's generic load error because SessionPage
+  failed to instantiate -- two QML RUNTIME (not syntax) errors that the
+  syntax-only smoke test cannot catch:
+  1. The free-form approval choice block mixed `anchors { left/right/top }` with
+     direct `top:`/`width:` on the same item (the ffInput TextArea). On this
+     Qt 5.6/Silica stack that makes the anchored axis read-only, so the binding
+     aborts pageStack.push() and the page never loads. Reworked the three
+     free-form children to a single consistent pure-geometry layout
+     (x/y/width/height, no anchors).
+  2. choiceH() did a bare `choiceModel.get(i).freeForm`; get(i) can transiently
+     return undefined while the model is cleared/re-appended (a binding
+     re-evaluates mid-mutation), throwing "Cannot read property 'freeForm' of
+     undefined" and aborting load. Now null-safe (falls back to the button
+     height; the binding re-resolves once the model settles).
+  qml/pages/SessionPage.qml. Verified in the emulator: SessionPage now
+  instantiates cleanly (journal free of QML errors).
+
 * Fri Dec 04 2026 ozzi- <oz@oz-web.com> 0.1.0-26
 - Free-form approve: on the phone, the "No, tell the agent to do something
   else" choice now shows a text input + Submit (mirrors the desktop dialog) so
