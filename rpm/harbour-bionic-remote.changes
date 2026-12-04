@@ -1,3 +1,22 @@
+* Thu Dec 03 2026 ozzi- <oz@oz-web.com> 0.1.0-25
+- Fix sending from the phone (regression in 24). 24 switched the submit click
+  from a synthetic .click() on the specific button element to a coordinate-based
+  real mouse click (Input.dispatchMouseEvent) at the button's center; that real
+  click was NOT triggering the button (the text was inserted into the composer
+  but Send/Add-to-queue never fired). Revert to the proven synthetic .click() on
+  the SPECIFIC element (found by aria-label, preferring "Add to send queue" when
+  the agent is running else "Send"), which bypasses overlays/z-order/position
+  issues and never touches the stacked "Interrupt" stop control. bridge/cdp.mjs
+  (cdpPromptSendExpression, cdpSendPrompt step 6).
+- Fix the chat view "jumping up and down" while open. Every soft poll re-cleared
+  and re-appended the SAME items and then re-pinned to the bottom, so even a
+  no-change refresh reflowed the list (jump up) and re-scrolled (jump down). Now
+  a transcript signature (session id + JSON of the entries) is compared, and the
+  model is only re-rendered + re-pinned when the transcript actually CHANGED; a
+  no-op poll leaves the UI exactly where it is. Expand/collapse is unaffected
+  (it uses a per-delegate local property, with expandedSigs only persisting
+  across rebuilds). qml/pages/SessionPage.qml (lastEntriesSig, onTranscriptResult).
+
 * Thu Dec 03 2026 ozzi- <oz@oz-web.com> 0.1.0-24
 - Queue a prompt from the phone while the agent is already running. Previously
   sending failed with "agent is running (only Interrupt available)" because the

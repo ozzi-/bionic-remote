@@ -102,6 +102,12 @@ Page {
     // After that, only keep following if the user was already at the bottom.
     property bool firstLoad: true
 
+    // lastEntriesSig: a signature of the last transcript we rendered. A poll
+    // that returns an IDENTICAL transcript is a no-op and must NOT re-clear /
+    // re-append the model (that reflow + the follow-latest re-pin is what made
+    // the view "jump up and down" while open). Only a real change re-renders.
+    property string lastEntriesSig: ""
+
     // Delayed bottom-scroll: calling positionViewAtEnd() right after
     // populating the model is unreliable — the 29 dynamic-height items aren't
     // laid out yet (contentHeight is still stale/estimated), so the view lands
@@ -373,29 +379,39 @@ Page {
             if (!page.approvalSending)
                 page.approvalStatus = ""
             var entries = data.entries || []
-            var items = page.buildItems(entries)
-            // Capture scroll state before we mutate the model, so a refresh
-            // only re-pins to the newest message if the user was already there.
-            var wasAtBottom = page.atBottomNow()
-            entryModel.clear()
-            for (var i = 0; i < items.length; i++) {
-                var it = items[i]
-                entryModel.append({
-                    "view": it.view,
-                    "text": it.text || "",
-                    "html": it.html || "",
-                    "subline": it.subline || "",
-                    "count": it.count || 0,
-                    "sig": it.sig || "",
-                    "highlight": it.highlight === true,
-                    "expanded": (it.sig !== "" && page.expandedSigs[it.sig] === true),
-                    "title": it.title || "",
-                    "desc": it.desc || ""
-                })
+            // Change detection: a poll that returns an IDENTICAL transcript is a
+            // no-op and must leave the UI exactly where it is. Re-clearing +
+            // re-appending the same items (then re-pinning to the bottom) is what
+            // made the view "jump up and down" while open. The session id is
+            // folded in so switching sessions always re-renders (even to one with
+            // identical-looking content).
+            var sig = (page.sessionId || "") + "#" + JSON.stringify(entries)
+            if (sig !== page.lastEntriesSig) {
+                var items = page.buildItems(entries)
+                // Capture scroll state before we mutate the model, so a refresh
+                // only re-pins to the newest message if the user was already there.
+                var wasAtBottom = page.atBottomNow()
+                entryModel.clear()
+                for (var i = 0; i < items.length; i++) {
+                    var it = items[i]
+                    entryModel.append({
+                        "view": it.view,
+                        "text": it.text || "",
+                        "html": it.html || "",
+                        "subline": it.subline || "",
+                        "count": it.count || 0,
+                        "sig": it.sig || "",
+                        "highlight": it.highlight === true,
+                        "expanded": (it.sig !== "" && page.expandedSigs[it.sig] === true),
+                        "title": it.title || "",
+                        "desc": it.desc || ""
+                    })
+                }
+                page.lastEntriesSig = sig
+                var first = page.firstLoad; page.firstLoad = false
+                if (first || wasAtBottom)
+                    scrollBottomTimer.restart()
             }
-            var first = page.firstLoad; page.firstLoad = false
-            if (first || wasAtBottom)
-                scrollBottomTimer.restart()
         }
 
         onApproveResult: {
