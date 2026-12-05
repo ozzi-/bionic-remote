@@ -1,3 +1,19 @@
+* Sat Dec 05 2026 ozzi- <oz@oz-web.com> 0.1.0-30
+- Fix long-chat scroll + items not rendering until you scrolled a little
+  (regressions from 28). The chat body was a SilicaListView whose itemAt()/
+  positionViewAtEnd() are unreliable on this Qt 5.6/Silica stack, so a very long
+  transcript would not scroll past a certain point and some messages rendered
+  blank until you scrolled slightly. Replaced the chat body with
+  SilicaFlickable + Column + Repeater (every delegate stays live) and switched
+  poll refreshes to diff-based in-place model updates (set/append/remove only
+  the rows that actually changed) so a poll no longer tears down and rebuilds
+  the whole list (which also fixed the earlier "jump up and down" while open).
+  Verified on the emulator against a ~30,000px transcript: scrolls all the way
+  to the top and back with no dead scroll, no blank/missing items at any
+  position, and expand/collapse (both directions), copy, and the approval card
+  still work.
+  qml/pages/SessionPage.qml.
+
 * Fri Dec 04 2026 ozzi- <oz@oz-web.com> 0.1.0-29
 - Fix "Sending… forever" when sending a prompt from the phone. Root cause:
   Bionic's CDP endpoint black-holed (TCP accepted, never answered) and

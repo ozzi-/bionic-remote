@@ -125,7 +125,7 @@ Page {
     property string sendStatus: ""
     property string lastPrompt: ""
 
-    // atBottomNow: read the live scroll position (all valid ListView props).
+    // atBottomNow: read the live scroll position (all valid Flickable props).
     // Used to decide whether to keep following the newest message after a
     // poll refresh, so a user reading older messages isn't yanked back down.
     function atBottomNow() {
@@ -162,7 +162,7 @@ Page {
     // out yet (contentHeight is still stale/estimated), so the view lands at the
     // TOP. Qt.callLater fires BEFORE the layout pass, so it has the same problem.
     // A short single-shot Timer fires on a later event-loop pass, by which time
-    // the ListView has real item heights and the position sticks.
+    // the Column has real item heights and the position sticks.
     Timer {
         id: scrollBottomTimer
         interval: 250
@@ -177,14 +177,14 @@ Page {
             if (page.pendingTopAlignLast && entryModel.count > 0)
                 page.scrollToNewestTop()
             else
-                list.positionViewAtEnd()
+                list.contentY = Math.max(0, list.contentHeight - list.height)
         }
     }
 
-    // NOTE: this SilicaListView (Qt 5.6/Silica build) exposes positionViewAtEnd()
-    // and a writable contentY, but NOT positionViewAt(index) ("is not a
-    // function") and NOT firstVisibleIndex. itemAt() is ALSO unreliable for the
-    // LAST item: it returns null until the dynamic-height delegates have laid
+    // NOTE: the chat body is a SilicaFlickable (release 30) — it exposes a
+    // writable contentY but NOT positionViewAtEnd()/positionViewAt(index) (those
+    // are ListView-only) and NOT firstVisibleIndex. itemAt() is ALSO unreliable
+    // for the LAST item: it returns null until the dynamic-height delegates have laid
     // out, so measuring it there fails on a tall newest message (verified:
     // measuredH=0 on a 120-line reply). Instead the delegate reports its own
     // rendered height to page.lastItemHeight (see the delegate below,
@@ -203,7 +203,9 @@ Page {
 
     function scrollToNewestTop() {
         page.__taTries = 0
-        list.positionViewAtEnd()   // ensure the last item is instantiated
+        // Flickable has no positionViewAtEnd(); snap to the very bottom so the
+        // newest delegate is laid out and reports its height.
+        list.contentY = Math.max(0, list.contentHeight - list.height)
         topAlignMeasureTimer.restart()
     }
 
@@ -217,7 +219,7 @@ Page {
             // Layout not ready yet (last delegate still has no height). Keep the
             // last item in view and retry on a later event-loop pass.
             page.__taTries++
-            list.positionViewAtEnd()
+            list.contentY = Math.max(0, list.contentHeight - list.height)
             topAlignMeasureTimer.restart()
         }
     }
@@ -398,6 +400,59 @@ Page {
         client.fetchTranscript(page.projectId, page.sessionId, 150)
     }
 
+    // ---------------- diff-based model update (release 30) ----------------
+    // The chat body is now a Flickable + Column + Repeater (see below), so
+    // EVERY delegate is live at all times. A full clear()+append() on every
+    // 2.5s poll would tear down and rebuild every item (flicker/jank on the
+    // phone while the agent is streaming). Instead, update in place:
+    //   - set(i) only for rows whose content actually changed
+    //   - append new tail rows
+    //   - remove stale tail rows
+    // `expanded` is deliberately NOT compared: it is the user's live UI state
+    // (card.cardExpanded), synced from expandedSigs at row creation; a model
+    // refresh must not clobber a card the user just expanded/collapsed.
+    function modelRow(it) {
+        return {
+            "view": it.view,
+            "text": it.text || "",
+            "html": it.html || "",
+            "subline": it.subline || "",
+            "count": it.count || 0,
+            "sig": it.sig || "",
+            "highlight": it.highlight === true,
+            "expanded": (it.sig !== "" && page.expandedSigs[it.sig] === true),
+            "title": it.title || "",
+            "desc": it.desc || ""
+        }
+    }
+    function rowChanged(cur, it) {
+        if (!cur)
+            return true
+        return cur.view !== it.view
+            || cur.text !== (it.text || "")
+            || cur.html !== (it.html || "")
+            || cur.subline !== (it.subline || "")
+            || cur.count !== (it.count || 0)
+            || cur.sig !== (it.sig || "")
+            || cur.highlight !== (it.highlight === true)
+            || cur.title !== (it.title || "")
+            || cur.desc !== (it.desc || "")
+    }
+    function applyItems(items) {
+        var oldCount = entryModel.count
+        var newCount = items.length
+        var minLen = Math.min(oldCount, newCount)
+        var i
+        for (i = 0; i < minLen; i++) {
+            if (page.rowChanged(entryModel.get(i), items[i]))
+                entryModel.set(i, page.modelRow(items[i]))
+        }
+        for (i = minLen; i < newCount; i++)
+            entryModel.append(page.modelRow(items[i]))
+        if (oldCount > newCount)
+            entryModel.remove(newCount, oldCount - newCount)
+    }
+
     function sendApproval(choice) {
         if (page.approvalSending || choice === "")
             return
@@ -504,22 +559,7 @@ Page {
                 // Capture scroll state before we mutate the model, so a refresh
                 // only re-pins to the newest message if the user was already there.
                 var wasAtBottom = page.atBottomNow()
-                entryModel.clear()
-                for (var i = 0; i < items.length; i++) {
-                    var it = items[i]
-                    entryModel.append({
-                        "view": it.view,
-                        "text": it.text || "",
-                        "html": it.html || "",
-                        "subline": it.subline || "",
-                        "count": it.count || 0,
-                        "sig": it.sig || "",
-                        "highlight": it.highlight === true,
-                        "expanded": (it.sig !== "" && page.expandedSigs[it.sig] === true),
-                        "title": it.title || "",
-                        "desc": it.desc || ""
-                    })
-                }
+                page.applyItems(items)
                 page.lastEntriesSig = sig
                 var first = page.firstLoad; page.firstLoad = false
                 if (first || wasAtBottom) {
@@ -611,20 +651,36 @@ Page {
         color: page.bgColor
     }
 
-    SilicaListView {
+    // RELEASE 30 (fixes "scrolling doesn't work for really long chats" +
+    // "items don't show until a slight scroll"): the chat body was a
+    // SilicaListView whose dynamic-height delegates are measured LAZILY —
+    // off-viewport items keep a one-shot size from before the wrapped text
+    // settled, so on long chats the list's contentHeight is under-reported
+    // (scrolling dies in the middle of the chat) and items render
+    // blank/misplaced until a scroll forces their real layout. A Flickable +
+    // Column + Repeater lays out EVERY delegate live: contentHeight is always
+    // the true content height, items never overlap, and text that finishes
+    // wrapping reflows everything below it. Standard pre-5.14 QML list
+    // pattern. Repeater over a ListModel is the proven-safe variant on this
+    // stack (see the approval card's choice Repeater; only JS-array Repeater
+    // models are broken — QML-GOTCHAS.md).
+    // NOTE: `header:` is NOT valid on a Flickable (that is the documented
+    // white-screen trap), so the PageHeader lives inside the Column — same
+    // scroll-away behaviour as the old list header.
+    SilicaFlickable {
         id: list
         anchors { top: parent.top; left: parent.left; right: parent.right; bottom: composer.top }
+        contentWidth: width
+        contentHeight: chatColumn.height
         clip: true
-        model: entryModel
 
-        // `header` is a real SilicaListView (ListView) property — the header
-        // Column reserves space at the top of the content. (Flickable has no
-        // such property; assigning `header:` there kills page loading.)
-        header: Column {
-            width: list.width
+        Column {
+            id: chatColumn
+            width: parent.width
             spacing: 0
 
             PageHeader {
+                width: chatColumn.width
                 title: page.sessionName !== "" ? page.sessionName : qsTr("Session")
                 description: page.errorText !== "" ? qsTr("Connection error")
                           : (page.hasPending ? qsTr("Awaiting approval")
@@ -636,22 +692,15 @@ Page {
                 }
             }
 
-            // NOTE: the pending-approval card is rendered in the CONTENT list
-            // below (the `approval` delegate), not in this header. The
-            // SilicaListView header does not reflow to fit dynamically-appearing
-            // children on this Qt 5.6 stack, so a header banner never showed the
-            // choice buttons. Keep only the PageHeader here.
-        }
+            // NOTE: the pending-approval card is rendered in the CONTENT below
+            // (the `approval` delegate), not next to the PageHeader.
 
-        ViewPlaceholder {
-            visible: entryModel.count === 0
-            text: page.errorText !== "" ? page.errorText
-                                       : (page.loading ? qsTr("Loading…") : qsTr("Empty session"))
-        }
+            Repeater {
+                model: entryModel
 
-        delegate: Item {
-            id: delegate
-            width: list.width
+                delegate: Item {
+                    id: delegate
+                    width: chatColumn.width
             height: (model.view === "user" || model.view === "assistant")
                    ? (model.view === "user" ? userBubble.implicitHeight : assistBubble.implicitHeight) + 10
                    : (model.view === "thinking" || model.view === "toolgroup"
@@ -1124,6 +1173,15 @@ Page {
                     wrapMode: Text.Wrap
                 }
             }
+            }
+            }
+        }
+
+        ViewPlaceholder {
+            anchors.centerIn: parent
+            visible: entryModel.count === 0
+            text: page.errorText !== "" ? page.errorText
+                                       : (page.loading ? qsTr("Loading…") : qsTr("Empty session"))
         }
     }
 
