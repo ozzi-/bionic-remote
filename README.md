@@ -81,8 +81,10 @@ CDP).
 ## Screenshots
 
 <img height="500" alt="Screenshot_20261125_210443_001" src="https://github.com/user-attachments/assets/c0aee282-8b5c-4325-942f-d7f1b0822014" />
-<img height="500" alt="Screenshot_20261125_210502_001" src="https://github.com/user-attachments/assets/2bd44832-0799-4f00-917c-0f945015b71e" />
-<img height="500" alt="Screenshot_20261127_171016_001" src="https://github.com/user-attachments/assets/048c0412-526b-4003-9623-830302f584f1" />
+<img height="500" alt="a" src="https://github.com/user-attachments/assets/5cf54314-3e7c-4753-87b6-8b582cebb795" />
+<img height="500" alt="c" src="https://github.com/user-attachments/assets/a756e269-84f3-48b8-a034-5c204a0ed313" />
+<img height="500" alt="b" src="https://github.com/user-attachments/assets/3b2d26ae-9c00-46f0-999e-497f7066b7ce" />
+
 
 ## Getting started
 
