@@ -64,47 +64,17 @@ Page {
     property color cardBorderColor: darkMode ? "#3A3A41" : "#D9D9DE"
     property color brandColor: "#7171E8"
 
-    // A Silica Button's natural height in this theme (~122 px measured on the
-    // 1088x2260 stack) plus a small gap. NOTE: `Theme.controlHeight` does NOT
-    // exist on this Qt 5.6 / Silica stack (not in the skill's verified-present
-    // Theme list), so `Theme.controlHeight + n` evaluates to NaN and any row
-    // math on it collapses — use this fixed constant instead.
-    readonly property int buttonRowH: 136
-
-    // Free-form ("No, tell the agent to do something else") choice block:
-    // label + instruction input + Submit. Fixed, deterministic sub-heights so
-    // the card's total height and the per-choice offsets are stable regardless
-    // of label wrapping.
-    readonly property int ffLabelH: 44
-    readonly property int ffInputH: 128
-    readonly property int ffSubmitH: 56
+    // Gap between stacked elements inside the approval card's free-form
+    // choice block.
     readonly property int ffGap: 10
-    readonly property int ffBlockH: ffLabelH + ffGap + ffInputH + ffGap + ffSubmitH
-
-    // Per-choice block height + running offset + total, used to lay out a mix
-    // of button choices and free-form choices in the approval card.
-    // NULL-SAFE (regression 0.1.0-26): on this Qt 5.6/Silica stack
-    // `choiceModel.get(i)` can transiently return undefined while the model
-    // is being cleared/re-appended (a binding re-evaluates mid-mutation),
-    // so a bare `.freeForm` access throws "Cannot read property 'freeForm'
-    // of undefined" and aborts page load. Guard it and fall back to the
-    // button height; the binding re-resolves once the model settles.
-    function choiceH(i) {
-        var o = (i >= 0 && i < choiceModel.count) ? choiceModel.get(i) : null
-        return (o && o.freeForm) ? page.ffBlockH : page.buttonRowH
-    }
-    function choiceOffset(i) {
-        var s = 0
-        for (var k = 0; k < i; k++)
-            s += page.choiceH(k)
-        return s
-    }
-    function choicesTotal() {
-        var s = 0
-        for (var k = 0; k < choiceModel.count; k++)
-            s += page.choiceH(k)
-        return s
-    }
+    // NOTE (0.1.0-32): the approval card no longer does manual row-offset
+    // math with fixed constants (buttonRowH / ffLabelH / ffInputH /
+    // ffSubmitH / ffBlockH / choiceH / choiceOffset / choicesTotal are all
+    // GONE). Fixed constants chronically under-allocated rows at non-default
+    // font scales, so the next delegate's opaque background overlapped the
+    // card (dead input, clipped Submit). The card is now a real Column whose
+    // every height is a measured implicit height — same pattern as the chat
+    // body itself (Column + Repeater, proven since 0.1.0-30).
 
     // ---------------- user font scale ----------------
     // Settings → Font size (persisted by Client in QSettings, default 1.0,
@@ -156,6 +126,12 @@ Page {
     // re-append the model (that reflow + the follow-latest re-pin is what made
     // the view "jump up and down" while open). Only a real change re-renders.
     property string lastEntriesSig: ""
+
+    // lastApprovalSig: signature of the pending-approval payload currently in
+    // choiceModel. The choice model must NOT be rebuilt on every poll — see
+    // onTranscriptResult below (a rebuild destroys the card's TextField and
+    // kills its focus mid-typing).
+    property string lastApprovalSig: ""
 
     // Delayed scroll: calling positionViewAtEnd()/positionViewAt() right after
     // populating the model is unreliable — the dynamic-height items aren't laid
@@ -214,7 +190,14 @@ Page {
     function topAlignLastToViewportTop() {
         var h = page.lastItemHeight
         if (h > 0) {
-            list.contentY = Math.max(0, list.contentHeight - h)
+            if (h < list.height) {
+                // Newest message FITS on screen → scroll fully down so its
+                // bottom sits at the viewport bottom (no dead space below).
+                list.contentY = Math.max(0, list.contentHeight - list.height)
+            } else {
+                // Taller than the viewport → top-align it (its start readable).
+                list.contentY = Math.max(0, list.contentHeight - h)
+            }
         } else if (page.__taTries < 40) {
             // Layout not ready yet (last delegate still has no height). Keep the
             // last item in view and retry on a later event-loop pass.
@@ -392,6 +375,31 @@ Page {
         return items
     }
 
+    // Action endpoints (prompt / approve): the bridge answers HTTP 200 even
+    // when the CDP action FAILED, reporting the failure in the body
+    // (top-level ok:false, detail in cdp.error — e.g. "Bionic CDP
+    // unreachable"). The C++ client only knows the transport result (HTTP
+    // 2xx), so HTTP success alone is NOT success for actions: inspect the
+    // body. A body without an explicit ok:false counts as success (keeps
+    // older/mock bridges working).
+    function actionOutcome(json) {
+        var out = { ok: true, error: "", queued: false }
+        if (json === undefined || json === null || json === "")
+            return out
+        var d = null
+        try { d = JSON.parse(json) } catch (e) { return out }
+        if (!d || typeof d !== "object")
+            return out
+        if (d.ok === false) {
+            out.ok = false
+            out.error = (d.cdp && d.cdp.error) ? String(d.cdp.error)
+                       : (d.error ? String(d.error) : "")
+        }
+        if (d.cdp && d.cdp.send)
+            out.queued = !!(d.cdp.send.queued)
+        return out
+    }
+
     function refresh() {
         // Guard: never fetch with empty ids (the timer is always-on, see below,
         // and this also covers any early fire before the ids are set).
@@ -528,21 +536,30 @@ Page {
             }
             var ap = data.pendingApproval
             page.hasPending = !!ap
-            choiceModel.clear()
-            if (ap) {
-                page.approvalTitle = ap.title || ""
-                page.approvalDesc = ap.description || ""
-                var cs = ap.choices || []
-                for (var ci = 0; ci < cs.length; ci++) {
-                    var cv = cs[ci]
-                    choiceModel.append({ "value": cv.value || "",
-                                         "label": cv.label || cv.value || "",
-                                         "freeForm": (cv.freeForm ? true : false),
-                                         "placeholder": (cv.freeForm && cv.freeForm.placeholder) ? cv.freeForm.placeholder : "" })
+            // Rebuild the choice model ONLY when the approval actually changed.
+            // Rebuilding every poll (clear + append) destroys and recreates the
+            // choice delegates every 2.5s — killing whatever the user was doing
+            // mid-card: a just-focused instruction TextField lost focus and the
+            // VKB closed within one poll ("can't interact with that input box").
+            var apSig = (page.sessionId || "") + "#" + JSON.stringify(ap || null)
+            if (apSig !== page.lastApprovalSig) {
+                page.lastApprovalSig = apSig
+                choiceModel.clear()
+                if (ap) {
+                    page.approvalTitle = ap.title || ""
+                    page.approvalDesc = ap.description || ""
+                    var cs = ap.choices || []
+                    for (var ci = 0; ci < cs.length; ci++) {
+                        var cv = cs[ci]
+                        choiceModel.append({ "value": cv.value || "",
+                                             "label": cv.label || cv.value || "",
+                                             "freeForm": (cv.freeForm ? true : false),
+                                             "placeholder": (cv.freeForm && cv.freeForm.placeholder) ? cv.freeForm.placeholder : "" })
+                    }
+                } else {
+                    page.approvalTitle = ""
+                    page.approvalDesc = ""
                 }
-            } else {
-                page.approvalTitle = ""
-                page.approvalDesc = ""
             }
             if (!page.approvalSending)
                 page.approvalStatus = ""
@@ -575,6 +592,13 @@ Page {
         onApproveResult: {
             page.approvalSending = false
             if (ok) {
+                // HTTP 200 is NOT proof the CDP action happened — the bridge
+                // reports failures in the body (see actionOutcome).
+                var act = page.actionOutcome(json)
+                if (!act.ok) {
+                    page.approvalStatus = act.error !== "" ? act.error : qsTr("Failed")
+                    return
+                }
                 page.approvalStatus = qsTr("Sent to Bionic.")
                 page.refresh()
             } else {
@@ -585,16 +609,21 @@ Page {
         onPromptResult: {
             page.sending = false
             if (ok) {
+                // HTTP 200 is NOT proof the CDP action happened — the bridge
+                // reports failures in the body (see actionOutcome).
+                var act = page.actionOutcome(json)
+                if (!act.ok) {
+                    page.sendStatus = act.error !== "" ? act.error : qsTr("Failed to send")
+                    // Put the text back so the user can retry.
+                    if (compText.text === "")
+                        compText.text = page.lastPrompt
+                    return
+                }
                 // A queued prompt (agent already running) is added to Bionic's
                 // send queue; a sent prompt starts a new turn right away. The
                 // bridge reports which via cdp.send.queued.
-                var queued = false
-                try {
-                    var d = JSON.parse(json)
-                    queued = !!(d && d.cdp && d.cdp.send && d.cdp.send.queued)
-                } catch (e) { queued = false }
-                page.sendStatus = queued ? qsTr("Queued — Bionic is busy, this runs next.")
-                                        : qsTr("Sent to Bionic.")
+                page.sendStatus = act.queued ? qsTr("Queued — Bionic is busy, this runs next.")
+                                             : qsTr("Sent to Bionic.")
                 page.refresh()
             } else {
                 page.sendStatus = error !== "" ? error : qsTr("Failed to send")
@@ -751,12 +780,10 @@ Page {
                 Button {
                     id: uCopyBtn
                     anchors { right: parent.right; top: parent.top; topMargin: 14; rightMargin: 14 }
-                    width: 48
-                    height: 48
-                    // Backdrop height = implicitHeight (Silica Button). Set it to
-                    // match the button so the highlight no longer overflows to the
-                    // ~122px default.
-                    implicitHeight: 48
+                    width: 44
+                    height: 40
+                    // Backdrop height = implicitHeight (Silica Button) — hug the icon.
+                    implicitHeight: 40
                     text: ""
                     icon.source: "image://theme/icon-m-clipboard"
                     color: page.userTextColor
@@ -800,10 +827,10 @@ Page {
                 Button {
                     id: aCopyBtn
                     anchors { left: parent.left; top: parent.top; topMargin: 14; leftMargin: 14 }
-                    width: 48
-                    height: 48
-                    // See uCopyBtn: keep the backdrop at the button's own height.
-                    implicitHeight: 48
+                    width: 44
+                    height: 40
+                    // See uCopyBtn: keep the backdrop hugging the icon.
+                    implicitHeight: 40
                     text: ""
                     icon.source: "image://theme/icon-m-clipboard"
                     color: page.fgColor
@@ -865,7 +892,7 @@ Page {
                         id: headerLabel
                         anchors.left: parent.left
                         // Leave room for the Copy icon + Expand button on the right.
-                        width: parent.width - 282
+                        width: parent.width - 268
                         // Qt 5.6: qsTr() returns a QVariant — bare qsTr and string
                         // concatenation are safe, but calling methods on it (or
                         // wrapping in String()) throws and the label renders empty.
@@ -884,7 +911,7 @@ Page {
                     Label {
                         id: sublineLabel
                         anchors { left: parent.left; top: headerLabel.bottom; topMargin: 2 }
-                        width: parent.width - 282
+                        width: parent.width - 268
                         text: model.subline !== "" ? qsTr("Worked for ") + model.subline : ""
                         visible: model.subline !== ""
                         color: page.mutedColor
@@ -911,12 +938,11 @@ Page {
                         Button {
                             id: uCopy
                             anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-                            width: 56
-                            height: 56
-                            // Backdrop = implicitHeight; cap it to the button so it
-                            // no longer renders ~122px tall ("goes further than
-                            // needed", 0.1.0-18).
-                            implicitHeight: 56
+                            width: 48
+                            height: 44
+                            // Backdrop = implicitHeight; cap it to the button so the
+                            // highlight hugs the icon ("backdrop higher than needed").
+                            implicitHeight: 44
                             text: ""
                             icon.source: "image://theme/icon-m-clipboard"
                             color: page.brandColor
@@ -927,9 +953,9 @@ Page {
                             id: expandBtn
                             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                             width: 200
-                            height: 64
+                            height: 44
                             // Backdrop = implicitHeight; cap to button height.
-                            implicitHeight: 64
+                            implicitHeight: 44
                             text: card.cardExpanded ? qsTr("Collapse") : qsTr("Expand")
                             color: page.brandColor
                             onClicked: {
@@ -978,9 +1004,9 @@ Page {
                         id: collapseBtn
                         anchors.left: parent.left
                         width: 200
-                        height: 64
+                        height: 44
                         // Backdrop = implicitHeight; cap to button height.
-                        implicitHeight: 64
+                        implicitHeight: 44
                         text: qsTr("Collapse")
                         color: page.brandColor
                         onClicked: {
@@ -1000,13 +1026,13 @@ Page {
             }
 
             // ---------- approval card (interactive approve / deny) ----------
-            // Lives in the CONTENT list with an explicit per-item height; the
-            // choice buttons are laid out by index inside a plain Item.
-            // ROOT CAUSE of the earlier blank button area: `Theme.controlHeight`
-            // does NOT exist on this Qt 5.6 / Silica stack, so `Theme.\
-            // controlHeight + n` collapsed to NaN and pushed buttons 2..N off-screen
-            // (y = INT_MIN / 2*INT_MIN). Row height therefore uses the fixed
-            // page.buttonRowH constant — never `Theme.controlHeight`.
+            // Lives in the CONTENT list; the card is a real Column of measured
+            // implicit heights (see apCol below — 0.1.0-32). Historical note:
+            // the FIRST version died because `Theme.controlHeight` does NOT
+            // exist on this Qt 5.6 / Silica stack (NaN row math pushed the
+            // buttons off-screen); its fixed-constant replacement then
+            // under-allocated at non-default font scales. Both failure modes
+            // are gone with measured-height Columns.
             Item {
                 id: approvalCard
                 visible: model.view === "approval"
@@ -1014,11 +1040,7 @@ Page {
                 anchors { left: parent.left; top: parent.top; leftMargin: parent.mside }
 
                 property int apPad: 12
-                implicitHeight: apTitle.implicitHeight + 6
-                               + (apDesc.visible ? apDesc.implicitHeight + 10 : 0)
-                               + (choiceModel.count > 0 ? page.choicesTotal() : 0)
-                               + (apStatus.visible ? apStatus.implicitHeight + 10 : 0)
-                               + apPad * 2
+                implicitHeight: apCol.implicitHeight + 2 * apPad
                 height: implicitHeight
 
                 Rectangle {
@@ -1029,13 +1051,21 @@ Page {
                     border.width: 1
                 }
 
-                // Vertical stack of title / desc / buttons / status, positioned
-                // by running offsets (no Column, which is where the Repeater
-                // failed to lay out).
-                Item {
+                // Vertical stack of title / desc / choices / status — a REAL
+                // Column (0.1.0-32). The previous hand-rolled offset layout
+                // (y = running sum of fixed constants) chronically under-
+                // allocated rows at non-default font scales, so the next
+                // delegate's opaque background overlapped the card (dead input,
+                // clipped Submit). The chat body itself has used Column +
+                // Repeater since 0.1.0-30, so the pattern is proven on this
+                // stack. Every height below is a MEASURED implicit height —
+                // no constants.
+                Column {
                     id: apCol
-                    anchors { left: parent.left; top: parent.top; leftMargin: parent.apPad; topMargin: parent.apPad }
+                    x: parent.apPad
+                    y: parent.apPad
                     width: parent.width - 2 * parent.apPad
+                    spacing: 10
 
                     Label {
                         id: apTitle
@@ -1048,7 +1078,6 @@ Page {
 
                     Label {
                         id: apDesc
-                        anchors { left: parent.left; top: apTitle.bottom; topMargin: 6 }
                         width: parent.width
                         visible: model.desc !== ""
                         text: model.desc
@@ -1057,85 +1086,94 @@ Page {
                         font.pixelSize: page.fontMedium
                     }
 
-                    Item {
-                        id: apButtons
-                        anchors { left: parent.left; top: (apDesc.visible ? apDesc.bottom : apTitle.bottom); topMargin: 10 }
-                        width: parent.width
-                        height: page.choicesTotal()
-                        visible: choiceModel.count > 0
+                    Repeater {
+                        model: choiceModel
 
-                        Repeater {
-                            model: choiceModel
-                            delegate: Item {
+                        delegate: Column {
+                            width: apCol.width
+                            spacing: page.ffGap
+
+                            // Plain button choice (Allow / Allow once / …). Natural
+                            // Silica height — no explicit height anywhere.
+                            Button {
+                                visible: !model.freeForm
+                                anchors { left: parent.left; right: parent.right }
+                                text: model.label
+                                enabled: !page.approvalSending
+                                onClicked: page.sendApproval(model.value)
+                            }
+
+                            // Free-form choice: label + instruction input + Submit.
+                            Column {
+                                visible: model.freeForm
                                 width: parent.width
-                                height: page.choiceH(index)
-                                anchors { left: parent.left; top: parent.top; topMargin: page.choiceOffset(index) }
+                                spacing: page.ffGap
 
-                                // Plain button choice (Allow / Allow once / …). Kept at
-                                // its natural height (do NOT fill the row) so the
-                                // backdrop stays the same compact height as before.
-                                Button {
-                                    visible: !model.freeForm
-                                    anchors { left: parent.left; right: parent.right; top: parent.top }
+                                Label {
+                                    id: ffLabel
                                     width: parent.width
                                     text: model.label
-                                    enabled: !page.approvalSending
-                                    onClicked: page.sendApproval(model.value)
+                                    elide: Text.ElideRight
+                                    color: page.fgColor
+                                    font.pixelSize: page.fontMedium
                                 }
 
-                                // Free-form choice: label + instruction input + Submit.
+                                // NOTE (0.1.0-32): this was a Silica TextArea. Taps on a
+                                // TextArea inside the chat's SilicaFlickable NEVER reach
+                                // the field on this Qt 5.6/Silica stack (the composer —
+                                // OUTSIDE the flickable — focuses fine; the field here was
+                                // dead, verified on the emulator), and forceFocus() does
+                                // not exist on TextArea (TypeError) while forceActiveFocus()
+                                // focuses the wrapper WITHOUT opening the VKB. The proven
+                                // combination is a Silica TextField (same component the
+                                // SettingsPage uses successfully) + a MouseArea overlay
+                                // that forceFocus()es it on press.
                                 Item {
-                                    visible: model.freeForm
-                                    anchors.fill: parent
+                                    id: ffWrap
+                                    width: parent.width
+                                    height: ffInput.implicitHeight
 
-                                    // POSITIONING NOTE (regression 0.1.0-26): this block
-                                    // previously mixed `anchors { left/right/top }` with direct
-                                    // `top:`/`width:` on the same item. On this Qt 5.6/Silica
-                                    // stack that makes the anchored axis read-only, so the
-                                    // binding aborts pageStack.push() → "Could not load page".
-                                    // Keep these three children on ONE strategy: pure geometry
-                                    // (x/y/width/height), no anchors — always writable.
-                                    Label {
-                                        id: ffLabel
-                                        x: 0
-                                        y: 0
-                                        width: parent.width
-                                        height: page.ffLabelH
-                                        verticalAlignment: Text.AlignVCenter
-                                        text: model.label
-                                        elide: Text.ElideRight
-                                        color: page.fgColor
-                                        font.pixelSize: page.fontMedium
-                                    }
-
-                                    TextArea {
+                                    TextField {
                                         id: ffInput
-                                        x: 0
-                                        y: page.ffLabelH + page.ffGap
-                                        width: parent.width
-                                        height: page.ffInputH
+                                        anchors.fill: parent
                                         text: ""
                                         placeholderText: (model.placeholder !== ""
                                                            ? model.placeholder
                                                            : qsTr("Tell the agent what to do instead…"))
                                         color: page.fgColor
-                                        clip: true
                                         font.pixelSize: page.fontMedium
-                                        wrapMode: TextEdit.Wrap
+                                        // Keep the field one line: the instruction is short.
+                                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                                            | Qt.ImhPreferLowercase
                                     }
 
-                                    Button {
-                                        id: ffSubmit
-                                        x: parent.width - width
-                                        y: page.ffLabelH + page.ffGap + page.ffInputH + page.ffGap
-                                        width: 160
-                                        implicitHeight: page.ffSubmitH
-                                        height: page.ffSubmitH
-                                        text: qsTr("Submit")
-                                        color: page.brandColor
-                                        enabled: !page.approvalSending && ffInput.text.trim().length > 0
-                                        onClicked: page.sendApprovalFreeForm(model.value, ffInput.text)
+                                    // Declared AFTER the field → on top of it: catches the
+                                    // press (which otherwise dies in the flickable) and
+                                    // forceFocus()es the field (which also opens the VKB).
+                                    // Gestures that START on the field won't scroll — the
+                                    // same trade-off as the composer bar.
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onPressed: {
+                                            if (ffInput.forceFocus)
+                                                ffInput.forceFocus()
+                                            else
+                                                ffInput.forceActiveFocus()
+                                            if (!Qt.inputMethod.visible)
+                                                Qt.inputMethod.show()
+                                        }
                                     }
+                                }
+
+                                // Full-width Submit: a right-aligned 160px button clipped
+                                // its own label at font scales > 1.0 (rendered "Subm|").
+                                Button {
+                                    id: ffSubmit
+                                    anchors { left: parent.left; right: parent.right }
+                                    text: qsTr("Submit")
+                                    color: page.brandColor
+                                    enabled: !page.approvalSending && ffInput.text.trim().length > 0
+                                    onClicked: page.sendApprovalFreeForm(model.value, ffInput.text)
                                 }
                             }
                         }
@@ -1143,7 +1181,6 @@ Page {
 
                     Label {
                         id: apStatus
-                        anchors { left: parent.left; top: apButtons.bottom; topMargin: 10 }
                         width: parent.width
                         visible: page.approvalStatus !== ""
                         text: page.approvalStatus

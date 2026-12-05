@@ -1,3 +1,42 @@
+* Sat Dec 05 2026 ozzi- <oz@oz-web.com> 0.1.0-32
+- Make the approval card's free-form choice ("No, tell the agent to do
+  something else") actually usable. Three stacked causes, all verified on
+  the emulator:
+  (1) The choice model was torn down and rebuilt on EVERY 2.5s poll, so a
+      just-focused instruction field was destroyed within one poll and the
+      VKB closed again ("can't interact with that input box"). The card is
+      now rebuilt only when the pending-approval payload really changes.
+  (2) Taps on a TextArea inside the chat's SilicaFlickable never reach the
+      field on this Qt 5.6/Silica stack (the composer, OUTSIDE the
+      flickable, focuses fine); TextArea also has no forceFocus() here
+      (TypeError) and forceActiveFocus() focuses without opening the VKB.
+      The field is now a Silica TextField (as proven in SettingsPage) with
+      a MouseArea overlay that forceFocus()es it on press.
+  (3) Fixed-constant row heights under-allocated at non-default font
+      scales, so the next delegate's opaque background overlapped the card
+      (dead input, clipped Submit). The card is now a real Column of
+      measured implicit heights (the pattern the chat body uses since
+      0.1.0-30) and Submit is full-width (the old right-aligned 160px
+      button clipped its own label to "Subm").
+- Scroll-on-open: if the newest message fits on screen, open fully
+  scrolled down (its bottom at the viewport bottom); if it is taller than
+  the screen, top-align it so its start is readable. Previously it was
+  ALWAYS top-aligned, so a short newest message opened with a screen of
+  dead space below it.
+- Smaller action-button backdrops: copy icon 44-48px wide x 40-44px high
+  (was 48-56 square), Expand/Collapse 200x44 (was 200x64).
+- Also includes the 0.1.0-31 fix (never built as its own RPM): stop
+  showing a false "Sent to Bionic." when the send/approve action actually
+  failed — the bridge answers HTTP 200 even when its CDP action failed,
+  reporting the failure in the JSON body; the app now inspects the body,
+  shows the real error (e.g. "Bionic CDP unreachable…") and restores the
+  typed text for retry.
+- Verified on the emulator: free-form deny end-to-end (tap → VKB → typed
+  instruction → Submit → bridge receives {choice, text}), prompt send
+  POST, both scroll-on-open branches, live-update follow at the bottom
+  and zero movement while reading mid-chat.
+  qml/pages/SessionPage.qml.
+
 * Sat Dec 05 2026 ozzi- <oz@oz-web.com> 0.1.0-30
 - Fix long-chat scroll + items not rendering until you scrolled a little
   (regressions from 28). The chat body was a SilicaListView whose itemAt()/
